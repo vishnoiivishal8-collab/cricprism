@@ -387,7 +387,6 @@ class _LoginOtpScreenState extends State<LoginOtpScreen> {
   Widget _qBtn(String label, Color col, VoidCallback onTap) => Expanded(
         child: Padding(padding: const EdgeInsets.all(2), child: SizedBox(height: 34, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: tint(col, 0.28), padding: EdgeInsets.zero), onPressed: onTap, child: Text(label, style: ts(12, color: col, w: FontWeight.w900))))),
       );
-}
 
 class TracerPainter extends CustomPainter {
   final Delivery? d;
