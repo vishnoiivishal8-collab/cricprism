@@ -26,7 +26,7 @@ jobs:
         run: |
           cp lib/main.dart /tmp/main.dart.bak
           cp pubspec.yaml /tmp/pubspec.yaml.bak
-          flutter create --platforms=android --project-name cricprism --org com.cricprism .
+          rm -rf android && flutter create --platforms=android --project-name cricprism --org com.cricprism .
           cp /tmp/main.dart.bak lib/main.dart
           cp /tmp/pubspec.yaml.bak pubspec.yaml
 
