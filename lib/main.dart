@@ -352,16 +352,16 @@ class _LoginOtpScreenState extends State<LoginOtpScreen> {
   }
 }
                           child: Text(d == null ? 'AI COACH: Point camera at pitch & bowl a ball.' : 'AI COACH (${d.coach}/100): ${d.tip}', style: ts(12, color: Pal.green)),
-                        ),
-                ),
+                        ,
+                ,
               ],
-            ),
-          ),
+            ,
+          ,
         ],
-      ),
-    );
-  }
-}
+      ,
+    ;
+  
+
 
 class TracerPainter extends CustomPainter {
   final Delivery? d;
