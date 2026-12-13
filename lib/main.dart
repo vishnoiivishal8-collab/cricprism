@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -218,7 +219,6 @@ class BallOutcome {
   final bool wide;
   const BallOutcome({this.runs = 0, this.wicket = false, this.wide = false});
   static const BallOutcome wicketBall = BallOutcome(wicket: true);
-  static const BallOutcome wideBall = BallOutcome(wide: true);
 }
 
 class Delivery {
@@ -247,6 +247,7 @@ class Delivery {
   final String tip;
   final bool hasEdge;
   final String wicketKind;
+  final bool isOpticalLive;
   String outcome = '-';
 
   Delivery({
@@ -275,6 +276,7 @@ class Delivery {
     required this.tip,
     required this.hasEdge,
     required this.wicketKind,
+    this.isOpticalLive = false,
   });
 
   String get swingLabel =>
@@ -289,10 +291,15 @@ class PhysicsEngine {
     required BallWear wear,
     required PitchCond pitch,
     required double target,
+    double? measuredOpticalSpeed,
+    double? measuredLineX,
     BallOutcome? outcome,
   }) {
     double gauss() => (rnd.nextDouble() + rnd.nextDouble() + rnd.nextDouble() - 1.5) / 1.5;
-    final double speed = (clampD(target + gauss() * 9, 115, 152) * 10).round() / 10;
+    final double speed = measuredOpticalSpeed != null
+        ? (clampD(measuredOpticalSpeed, 60, 158) * 10).round() / 10
+        : (clampD(target + gauss() * 9, 115, 152) * 10).round() / 10;
+
     final double dropBase = switch (pitch) {
       PitchCond.greenSeamer => 0.082,
       PitchCond.hardBouncy => 0.072,
@@ -320,9 +327,11 @@ class PhysicsEngine {
 
     final double xr = -0.1 + rnd.nextDouble() * 0.5;
     final double yr = 2.0 + rnd.nextDouble() * 0.28;
-    final double xb = biasStumps
-        ? clampD(gauss() * 0.08, -0.11, 0.11)
-        : clampD(0.10 + gauss() * 0.38, -0.85, 0.95);
+    final double xb = measuredLineX != null
+        ? clampD(measuredLineX, -0.85, 0.95)
+        : (biasStumps
+            ? clampD(gauss() * 0.08, -0.11, 0.11)
+            : clampD(0.10 + gauss() * 0.38, -0.85, 0.95));
     final LineCorridor line = xb > 0.15
         ? LineCorridor.outsideOff
         : (xb < -0.15 ? LineCorridor.downLeg : LineCorridor.stumps);
@@ -388,6 +397,7 @@ class PhysicsEngine {
       tip: tip,
       hasEdge: kind == 'CAUGHT' || rnd.nextDouble() < 0.12,
       wicketKind: kind,
+      isOpticalLive: measuredOpticalSpeed != null,
     );
   }
 }
@@ -475,7 +485,7 @@ class DrsEngine {
 }
 
 class Batter {
-  final String name;
+  String name;
   int runs = 0;
   int balls = 0;
   int fours = 0;
@@ -485,7 +495,7 @@ class Batter {
 }
 
 class Bowler {
-  final String name;
+  String name;
   int legalBalls = 0;
   int runs = 0;
   int wickets = 0;
@@ -499,8 +509,22 @@ class BallDot {
   final Color color;
   const BallDot(this.label, this.color);
 }
-class CricPrismApp extends StatelessWidget {
+class UserProfile {
+  final String name;
+  final String phone;
+  final String gmail;
+  const UserProfile({required this.name, required this.phone, required this.gmail});
+}
+
+class CricPrismApp extends StatefulWidget {
   const CricPrismApp({super.key});
+
+  @override
+  State<CricPrismApp> createState() => _CricPrismAppState();
+}
+
+class _CricPrismAppState extends State<CricPrismApp> {
+  UserProfile? _user;
 
   @override
   Widget build(BuildContext context) {
@@ -508,411 +532,214 @@ class CricPrismApp extends StatelessWidget {
       title: 'CricPrism',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(scaffoldBackgroundColor: Colors.black),
-      home: const CricPrismHome(),
+      home: _user == null
+          ? LoginOtpScreen(onVerified: (UserProfile p) => setState(() => _user = p))
+          : CricPrismHome(
+              user: _user!,
+              onLogout: () => setState(() => _user = null),
+            ),
     );
   }
 }
 
-class CricPrismHome extends StatefulWidget {
-  const CricPrismHome({super.key});
+class LoginOtpScreen extends StatefulWidget {
+  final ValueChanged<UserProfile> onVerified;
+  const LoginOtpScreen({super.key, required this.onVerified});
 
   @override
-  State<CricPrismHome> createState() => _CricPrismHomeState();
+  State<LoginOtpScreen> createState() => _LoginOtpScreenState();
 }
 
-class _CricPrismHomeState extends State<CricPrismHome> with TickerProviderStateMixin {
-  final Random _rnd = Random();
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  CameraController? _cam;
-  bool _camReady = false;
-  late final AnimationController _traceCtl;
-  late final AnimationController _celebCtl;
+class _LoginOtpScreenState extends State<LoginOtpScreen> {
+  final TextEditingController _nameCtrl = TextEditingController(text: 'Vishal');
+  final TextEditingController _phoneCtrl = TextEditingController();
+  final TextEditingController _gmailCtrl = TextEditingController();
+  final TextEditingController _otpCtrl = TextEditingController();
+  final FlutterTts _tts = FlutterTts();
 
-  AppMode _mode = AppMode.match;
-  ViewAngle _view = ViewAngle.frontOn;
-  BallWear _wear = BallWear.brandNew;
-  PitchCond _pitch = PitchCond.greenSeamer;
+  String? _generatedOtp;
+  String? _errorMsg;
 
-  final double _targetSpeed = 138;
-  double _topSpeed = 0;
-  int _scoreSum = 0;
-  int _sessionCount = 0;
+  Future<void> _sendOtp() async {
+    final String phone = _phoneCtrl.text.trim();
+    final String gmail = _gmailCtrl.text.trim();
+    if (phone.length < 10 || !gmail.contains('@')) {
+      setState(() => _errorMsg = 'Enter valid 10-digit Mobile Number & Gmail ID.');
+      return;
+    }
+    final String code = (1000 + Random().nextInt(9000)).toString();
+    setState(() {
+      _generatedOtp = code;
+      _errorMsg = null;
+    });
+    try {
+      await _tts.setLanguage('en-US');
+      await _tts.speak('Your CricPrism verification O T P is $code');
+    } catch (_) {}
+  }
 
-  Delivery? _cur;
-  TrajectoryPath? _path;
-  final List<Delivery> _history = <Delivery>[];
-  int _deliverySeq = 0;
-
-  late List<Batter> _batters;
-  late List<Bowler> _bowlers;
-  int _striker = 0;
-  int _nonStriker = 1;
-  int _nextIn = 2;
-  int _teamRuns = 0;
-  int _teamWkts = 0;
-  int _legalBalls = 0;
-  int _bowlerIdx = 0;
-  final List<BallDot> _over = <BallDot>[];
-
-  bool _auto = false;
-  Timer? _autoTimer;
-  FlutterTts? _tts;
-  bool _voiceOn = true;
-  String _celebText = '';
-  Color _celebColor = Pal.green;
-
-  @override
-  void initState() {
-    super.initState();
-    _traceCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
-    _celebCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2000));
-    _resetInnings();
-    _initCamera();
-    _initTts();
+  void _verifyOtp() {
+    if (_generatedOtp == null) {
+      setState(() => _errorMsg = 'Tap SEND OTP first.');
+      return;
+    }
+    if (_otpCtrl.text.trim() == _generatedOtp) {
+      widget.onVerified(UserProfile(
+        name: _nameCtrl.text.trim().isEmpty ? 'Athlete' : _nameCtrl.text.trim(),
+        phone: '+91 ${_phoneCtrl.text.trim()}',
+        gmail: _gmailCtrl.text.trim(),
+      ));
+    } else {
+      setState(() => _errorMsg = 'Invalid OTP. Please check the 4-digit code.');
+    }
   }
 
   @override
   void dispose() {
-    _autoTimer?.cancel();
-    _traceCtl.dispose();
-    _celebCtl.dispose();
-    _cam?.dispose();
-    _tts?.stop();
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _gmailCtrl.dispose();
+    _otpCtrl.dispose();
+    _tts.stop();
     super.dispose();
   }
 
-  Future<void> _initCamera() async {
-    if (gCameras.isEmpty) return;
-    try {
-      final CameraController ctl = CameraController(gCameras.first, ResolutionPreset.medium, enableAudio: false);
-      await ctl.initialize();
-      if (!mounted) return;
-      _cam = ctl;
-      setState(() => _camReady = true);
-    } catch (_) {}
-  }
-
-  Future<void> _initTts() async {
-    try {
-      final FlutterTts t = FlutterTts();
-      await t.setLanguage('en-US');
-      await t.setSpeechRate(0.52);
-      _tts = t;
-    } catch (_) {}
-  }
-
-  Future<void> _say(String txt) async {
-    if (!_voiceOn || _tts == null) return;
-    try {
-      await _tts!.stop();
-      await _tts!.speak(txt);
-    } catch (_) {}
-  }
-
-  void _resetInnings() {
-    _batters = <String>['A. Kapoor', 'V. Rana', 'S. Iyer', 'K. Dev', 'R. Nair', 'M. Singh', 'D. Patel', 'H. Verma', 'T. Joshi', 'N. Rao', 'P. Das']
-        .map((String n) => Batter(n))
-        .toList();
-    _bowlers = <String>['J. Malik', 'S. Khan', 'O. Brooks', 'L. Dunn'].map((String n) => Bowler(n)).toList();
-    _striker = 0;
-    _nonStriker = 1;
-    _nextIn = 2;
-    _teamRuns = 0;
-    _teamWkts = 0;
-    _legalBalls = 0;
-    _bowlerIdx = 0;
-    _over.clear();
-  }
-
-  void _bowl(BallOutcome? o) {
-    if (_teamWkts >= 10) _resetInnings();
-    final bool scoring = _mode == AppMode.match;
-    final BallOutcome? out = scoring ? (o ?? const BallOutcome(runs: 0)) : null;
-    _deliverySeq += 1;
-
-    final Delivery d = PhysicsEngine.generate(
-      rnd: _rnd,
-      id: _deliverySeq,
-      wear: _wear,
-      pitch: _pitch,
-      target: _targetSpeed,
-      outcome: out,
-    );
-
-    final StringBuffer sp = StringBuffer(
-        '${d.releaseSpeed.round()} kilometers per hour. ${d.length.speech}. ${d.line.speech}. ');
-
-    if (out != null) {
-      if (_legalBalls > 0 && _legalBalls % 6 == 0 && _over.length >= 6) {
-        _over.clear();
-        _bowlerIdx = (_bowlerIdx + 1) % _bowlers.length;
-      }
-      final Bowler b = _bowlers[_bowlerIdx];
-      final Batter st = _batters[_striker];
-      st.balls += 1;
-      b.legalBalls += 1;
-      _legalBalls += 1;
-
-      if (out.wicket) {
-        _teamWkts += 1;
-        b.wickets += 1;
-        d.outcome = 'W';
-        _over.add(const BallDot('W', Pal.red));
-        _celebText = 'WICKET!';
-        _celebColor = Pal.red;
-        _celebCtl.forward(from: 0);
-        sp.write('Wicket! ${d.wicketKind}. ');
-        if (_teamWkts < 10 && _nextIn < _batters.length) {
-          _striker = _nextIn++;
-        }
-      } else {
-        st.runs += out.runs;
-        b.runs += out.runs;
-        _teamRuns += out.runs;
-        d.outcome = '${out.runs}';
-        _over.add(BallDot('${out.runs}', out.runs == 4 ? Pal.green : (out.runs == 6 ? Pal.purple : Pal.cyan)));
-        if (out.runs == 4) {
-          st.fours += 1;
-          _celebText = 'FOUR!';
-          _celebColor = Pal.green;
-          _celebCtl.forward(from: 0);
-          sp.write('Boundary four! ');
-        } else if (out.runs == 6) {
-          st.sixes += 1;
-          _celebText = 'SIX! ${72 + _rnd.nextInt(38)}M';
-          _celebColor = Pal.purple;
-          _celebCtl.forward(from: 0);
-          sp.write('Massive six! ');
-        }
-        if (out.runs.isOdd) {
-          final int tmp = _striker;
-          _striker = _nonStriker;
-          _nonStriker = tmp;
-        }
-      }
-      if (_legalBalls % 6 == 0) {
-        final int tmp = _striker;
-        _striker = _nonStriker;
-        _nonStriker = tmp;
-        sp.write('End of over. Strike rotated.');
-      }
-    } else {
-      d.outcome = d.hitsStumps ? 'STUMPS' : 'NETS';
-      sp.write('Coach score ${d.coach}.');
-    }
-
-    _history.insert(0, d);
-    _sessionCount += 1;
-    _scoreSum += d.coach;
-    if (d.releaseSpeed > _topSpeed) _topSpeed = d.releaseSpeed;
-
-    setState(() {
-      _cur = d;
-      _path = TrajectoryPath.build(d);
-    });
-    _traceCtl.forward(from: 0);
-    _say(sp.toString());
-  }
-
-  void _toggleAuto() {
-    setState(() => _auto = !_auto);
-    _autoTimer?.cancel();
-    if (_auto) {
-      _autoTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-        if (!mounted) return;
-        final List<int> r = <int>[0, 1, 2, 4, 6];
-        _bowl(_rnd.nextDouble() < 0.14 ? BallOutcome.wicketBall : BallOutcome(runs: r[_rnd.nextInt(r.length)]));
-      });
-    }
-  }
-  void _openDrs() {
-    final Delivery? d = _cur;
-    if (d == null) return;
-    final DrsResult res = DrsEngine.evaluate(d);
-    _say(res.speech);
-    showDialog<void>(
-      context: context,
-      barrierColor: Colors.black87,
-      builder: (_) => Dialog(
-        backgroundColor: const Color(0xF2060D18),
-        child: Container(
-          width: 480,
-          padding: const EdgeInsets.all(14),
-          decoration: panelDeco(border: res.verdictColor),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  Text('AI UMPIRE · DRS & ULTRAEDGE', style: ts(13, color: Pal.cyan, w: FontWeight.w900)),
-                  IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
-                ],
-              ),
-              SizedBox(
-                height: 55,
-                width: double.infinity,
-                child: CustomPaint(painter: SnickoPainter(hasEdge: d.hasEdge, seed: d.id * 97)),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: <Widget>[
-                  _drsPill('PITCHING', res.pitchingText, res.pitching == Light.green ? Pal.green : Pal.red),
-                  _drsPill('IMPACT', res.impactText, res.impact == Light.green ? Pal.green : Pal.red),
-                  _drsPill('WICKETS', res.wicketsText, res.wickets == Light.green ? Pal.green : Pal.red),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                decoration: BoxDecoration(color: res.verdictColor, borderRadius: BorderRadius.circular(8)),
-                alignment: Alignment.center,
-                child: Text('DECISION: ${res.verdict}', style: ts(14, color: Colors.black, w: FontWeight.w900)),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _drsPill(String k, String v, Color c) => Container(
-        width: 135,
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(color: tint(c, 0.18), borderRadius: BorderRadius.circular(8), border: Border.all(color: c)),
-        child: Column(children: <Widget>[
-          Text(k, style: ts(8, color: Pal.dim)),
-          const SizedBox(height: 3),
-          Text(v, style: ts(10, color: c, w: FontWeight.w900)),
-        ]),
-      );
-
   @override
   Widget build(BuildContext context) {
-    final Delivery? d = _cur;
-    final Batter st = _batters[_striker];
-    final Batter ns = _batters[_nonStriker];
-    final Bowler bw = _bowlers[_bowlerIdx];
-
     return Scaffold(
-      key: _scaffoldKey,
-      drawer: Drawer(
-        width: 320,
-        backgroundColor: const Color(0xF2070E19),
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
+      backgroundColor: const Color(0xFF040912),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Container(
+            width: 540,
+            padding: const EdgeInsets.all(18),
+            decoration: panelDeco(radius: 18, border: Pal.cyan),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Text('ATHLETE ANALYTICS & LOGS', style: ts(14, color: Pal.cyan, w: FontWeight.w900)),
-                const SizedBox(height: 8),
-                Text('Top Speed: ${_topSpeed.toStringAsFixed(1)} km/h  |  Avg Coach: ${_sessionCount == 0 ? 0 : (_scoreSum ~/ _sessionCount)}/100',
-                    style: ts(11, color: Pal.amber)),
-                const Divider(color: Colors.white24),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: _history.length,
-                    itemBuilder: (_, int i) {
-                      final Delivery x = _history[i];
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Text('#${x.id} • ${x.releaseSpeed.toStringAsFixed(1)} km/h • ${x.length.label} • Coach ${x.coach}',
-                            style: ts(11)),
-                      );
-                    },
-                  ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    const Icon(Icons.sports_cricket, color: Pal.cyan, size: 24),
+                    const SizedBox(width: 8),
+                    Text('CRICPRISM · ATHLETE LOGIN',
+                        style: ts(16, color: Pal.cyan, w: FontWeight.w900, ls: 1.5)),
+                  ],
                 ),
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        controller: _nameCtrl,
+                        style: ts(12),
+                        decoration: const InputDecoration(
+                          labelText: 'Player Name',
+                          prefixIcon: Icon(Icons.person, size: 18, color: Pal.cyan),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: _phoneCtrl,
+                        keyboardType: TextInputType.phone,
+                        maxLength: 10,
+                        style: ts(12),
+                        decoration: const InputDecoration(
+                          labelText: 'Mobile Number (+91)',
+                          counterText: '',
+                          prefixIcon: Icon(Icons.phone_android, size: 18, color: Pal.green),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      flex: 3,
+                      child: TextField(
+                        controller: _gmailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        style: ts(12),
+                        decoration: const InputDecoration(
+                          labelText: 'Gmail ID (example@gmail.com)',
+                          prefixIcon: Icon(Icons.email, size: 18, color: Pal.amber),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Pal.cyan,
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                      ),
+                      onPressed: _sendOtp,
+                      child: Text('SEND OTP', style: ts(11, color: Colors.black, w: FontWeight.w900)),
+                    ),
+                  ],
+                ),
+                if (_generatedOtp != null) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: tint(Pal.green, 0.2),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Pal.green),
+                    ),
+                    child: Text('SMS / GMAIL OTP CODE: $_generatedOtp',
+                        style: ts(12, color: Pal.green, w: FontWeight.w900, ls: 1.5)),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: TextField(
+                          controller: _otpCtrl,
+                          keyboardType: TextInputType.number,
+                          maxLength: 4,
+                          style: ts(14, w: FontWeight.w900, ls: 3),
+                          decoration: const InputDecoration(
+                            labelText: 'Enter 4-Digit OTP',
+                            counterText: '',
+                            prefixIcon: Icon(Icons.lock_open, size: 18, color: Pal.purple),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Pal.green,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                        ),
+                        onPressed: _verifyOtp,
+                        child: Text('VERIFY & ENTER', style: ts(11.5, color: Colors.black, w: FontWeight.w900)),
+                      ),
+                    ],
+                  ),
+                ],
+                if (_errorMsg != null) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Text(_errorMsg!, style: ts(11, color: Pal.red)),
+                ],
               ],
             ),
           ),
         ),
       ),
-      body: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          if (_camReady && _cam != null)
-            FittedBox(
-              fit: BoxFit.cover,
-              child: SizedBox(
-                width: _cam!.value.previewSize?.height ?? 1280,
-                height: _cam!.value.previewSize?.width ?? 720,
-                child: CameraPreview(_cam!),
-              ),
-            )
-          else
-            Container(color: const Color(0xFF06150E)),
-          CustomPaint(painter: TracerPainter(d: _cur, path: _path, view: _view, anim: _traceCtl)),
-          SafeArea(
-            child: Stack(
-              children: <Widget>[
-                Positioned(
-                  top: 6,
-                  left: 8,
-                  right: 8,
-                  child: Container(
-                    height: 42,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    decoration: panelDeco(radius: 12),
-                    child: Row(
-                      children: <Widget>[
-                        InkWell(
-                          onTap: () => _scaffoldKey.currentState?.openDrawer(),
-                          child: const Icon(Icons.account_circle, color: Pal.cyan, size: 24),
-                        ),
-                        const SizedBox(width: 8),
-                        Text('CRICPRISM', style: ts(13, w: FontWeight.w900, ls: 1.4)),
-                        const SizedBox(width: 10),
-                        InkWell(
-                          onTap: () => setState(() => _view = ViewAngle.values[(_view.index + 1) % ViewAngle.values.length]),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: panelDeco(radius: 14, border: Pal.amber),
-                            child: Text('🎥 ${_view.shortLabel}', style: ts(9.5, color: Pal.amber)),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        InkWell(
-                          onTap: () => setState(() => _wear = BallWear.values[(_wear.index + 1) % BallWear.values.length]),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: panelDeco(radius: 14),
-                            child: Text('⚾ ${_wear.label.toUpperCase()}', style: ts(9.5, color: Pal.cyan)),
-                          ),
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          icon: Icon(_voiceOn ? Icons.volume_up : Icons.volume_off, size: 18, color: Pal.cyan),
-                          onPressed: () => setState(() => _voiceOn = !_voiceOn),
-                        ),
-                        _modeChip('MATCH', AppMode.match),
-                        const SizedBox(width: 4),
-                        _modeChip('PRACTICE', AppMode.practice),
-                      ],
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: 54,
-                  left: 8,
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: panelDeco(),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(d == null ? '-- KM/H' : '${d.releaseSpeed.toStringAsFixed(1)} KM/H',
-                            style: ts(20, color: Pal.cyan, w: FontWeight.w900)),
-                        const SizedBox(height: 4),
-                        Text('PITCH: ${d == null ? '--' : '${d.pitchSpeed.round()} km/h'}', style: ts(10)),
-                        Text('LENGTH: ${d?.length.label ?? '--'}', style: ts(10, color: Pal.amber)),
-                        Text('LINE: ${d?.line.label ?? '--'}', style: ts(10)),
-                        Text('SWING: ${d?.swingLabel ?? '--'}', style: ts(10, color: Pal.purple)),
-                        Text('SEAM: ${d?.seamLabel ?? '--'}', style: ts(10)),
-                        Text('COACH: ${d == null ? '--' : '${d.coach}/100'}', style: ts(10, color: Pal.green)),
-                      ],
+    );
+  }
+}
                     ),
                   ),
                 ),
@@ -923,7 +750,8 @@ class _CricPrismHomeState extends State<CricPrismHome> with TickerProviderStateM
                     width: 96,
                     child: Column(
                       children: <Widget>[
-                        _btn(_auto ? 'AUTO ON' : 'AUTO OFF', _auto ? Pal.green : Pal.dim, _toggleAuto),
+                        _btn(_opticalRadarOn ? 'RADAR ON' : 'RADAR OFF', _opticalRadarOn ? Pal.green : Pal.dim,
+                            () => setState(() => _opticalRadarOn = !_opticalRadarOn)),
                         if (_mode == AppMode.match) ...<Widget>[
                           Row(children: <Widget>[
                             _qBtn('0', Pal.dim, () => _bowl(const BallOutcome(runs: 0))),
@@ -938,7 +766,7 @@ class _CricPrismHomeState extends State<CricPrismHome> with TickerProviderStateM
                             _qBtn('DRS', Pal.amber, _openDrs),
                           ]),
                         ] else ...<Widget>[
-                          _btn('BOWL', Pal.cyan, () => _bowl(null)),
+                          _btn('TEST BALL', Pal.cyan, () => _bowl(null)),
                           _btn('DRS', Pal.amber, _openDrs),
                         ],
                       ],
@@ -973,7 +801,7 @@ class _CricPrismHomeState extends State<CricPrismHome> with TickerProviderStateM
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: <Widget>[
-                                  Text('IND $_teamRuns/$_teamWkts', style: ts(20, w: FontWeight.w900)),
+                                  Text('$_teamName $_teamRuns/$_teamWkts', style: ts(20, w: FontWeight.w900)),
                                   Text('OVERS ${_legalBalls ~/ 6}.${_legalBalls % 6}', style: ts(9.5, color: Pal.cyan)),
                                 ],
                               ),
@@ -1017,7 +845,9 @@ class _CricPrismHomeState extends State<CricPrismHome> with TickerProviderStateM
                           padding: const EdgeInsets.all(10),
                           decoration: panelDeco(border: Pal.green),
                           child: Text(
-                            d == null ? 'AI COACH: Tap BOWL to analyse pace, swing & seam.' : 'AI COACH (${d.coach}/100): ${d.tip}',
+                            d == null
+                                ? 'AI COACH: Point camera at pitch & bowl a ball (or tap TEST BALL).'
+                                : 'AI COACH (${d.coach}/100): ${d.tip}',
                             style: ts(12, color: Pal.green),
                           ),
                         ),
@@ -1049,7 +879,7 @@ class _CricPrismHomeState extends State<CricPrismHome> with TickerProviderStateM
           child: ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: tint(col, 0.28), padding: EdgeInsets.zero),
             onPressed: onTap,
-            child: Text(label, style: ts(10.5, color: col, w: FontWeight.w900)),
+            child: Text(label, style: ts(10, color: col, w: FontWeight.w900)),
           ),
         ),
       );
