@@ -852,6 +852,72 @@ class _LoginOtpScreenState extends State<LoginOtpScreen> {
                           ),
                         ),
                 ),
+                Positioned(
+                  left: 8,
+                  right: 8,
+                  bottom: 6,
+                  child: _mode == AppMode.match
+                      ? Container(
+                          height: 62,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: panelDeco(),
+                          child: Row(
+                            children: <Widget>[
+                              Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text('$_teamName $_teamRuns/$_teamWkts', style: ts(20, w: FontWeight.w900)),
+                                  Text('OVERS ${_legalBalls ~/ 6}.${_legalBalls % 6}', style: ts(9.5, color: Pal.cyan)),
+                                ],
+                              ),
+                              const SizedBox(width: 16),
+                              Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text('${st.name}* ${st.runs}(${st.balls})  SR ${st.sr.toStringAsFixed(0)}',
+                                      style: ts(11, color: Pal.amber, w: FontWeight.w800)),
+                                  Text('${ns.name} ${ns.runs}(${ns.balls})  SR ${ns.sr.toStringAsFixed(0)}',
+                                      style: ts(10.5)),
+                                ],
+                              ),
+                              const SizedBox(width: 16),
+                              Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text('${bw.name} ${bw.wickets}-${bw.runs} (${bw.overs})', style: ts(11, w: FontWeight.w800)),
+                                  Text('ECO ${bw.eco.toStringAsFixed(2)}', style: ts(9.5, color: Pal.green)),
+                                ],
+                              ),
+                              const Spacer(),
+                              Row(
+                                children: _over.reversed.take(6).toList().reversed.map((BallDot b) {
+                                  return Container(
+                                    margin: const EdgeInsets.symmetric(horizontal: 2),
+                                    width: 22,
+                                    height: 22,
+                                    decoration: BoxDecoration(color: b.color, shape: BoxShape.circle),
+                                    alignment: Alignment.center,
+                                    child: Text(b.label, style: ts(10, w: FontWeight.w900)),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ),
+                        )
+                      : Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: panelDeco(border: Pal.green),
+                          child: Text(
+                            d == null
+                                ? 'AI COACH: Point camera at pitch & bowl a ball (or tap TEST BALL).'
+                                : 'AI COACH (${d.coach}/100): ${d.tip}',
+                            style: ts(12, color: Pal.green),
+                          ),
+                        ),
+                ),
               ],
             ),
           ),
