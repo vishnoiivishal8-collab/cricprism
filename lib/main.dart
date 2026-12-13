@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
-
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -39,119 +38,51 @@ class Pal {
   static const Color panel = Color(0xCC07101C);
 }
 
-TextStyle ts(double size,
-    {Color color = Pal.ink, FontWeight w = FontWeight.w600, double ls = 0.3}) {
-  return TextStyle(
-      color: color, fontSize: size, fontWeight: w, letterSpacing: ls, height: 1.1);
-}
+TextStyle ts(double size, {Color color = Pal.ink, FontWeight w = FontWeight.w600, double ls = 0.3}) =>
+    TextStyle(color: color, fontSize: size, fontWeight: w, letterSpacing: ls, height: 1.1);
 
-BoxDecoration panelDeco({double radius = 12, Color? border}) {
-  return BoxDecoration(
-    color: Pal.panel,
-    borderRadius: BorderRadius.circular(radius),
-    border: Border.all(color: border ?? tint(Pal.cyan, 0.28)),
-  );
-}
+BoxDecoration panelDeco({double radius = 12, Color? border}) => BoxDecoration(
+      color: Pal.panel,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: border ?? tint(Pal.cyan, 0.28)),
+    );
 
-void drawText(Canvas c, String s, Offset o,
-    {Color color = Colors.white,
-    double size = 11,
-    FontWeight weight = FontWeight.w700,
-    TextAlign align = TextAlign.left,
-    double letter = 0.6,
-    double maxWidth = 400}) {
+void drawText(Canvas c, String s, Offset o, {Color color = Colors.white, double size = 11, FontWeight weight = FontWeight.w700}) {
   final TextPainter tp = TextPainter(
-    text: TextSpan(
-      text: s,
-      style: TextStyle(
-          color: color, fontSize: size, fontWeight: weight, letterSpacing: letter),
-    ),
+    text: TextSpan(text: s, style: TextStyle(color: color, fontSize: size, fontWeight: weight)),
     textDirection: TextDirection.ltr,
-    textAlign: align,
-  )..layout(maxWidth: maxWidth);
-  Offset p = o;
-  if (align == TextAlign.center) {
-    p = Offset(o.dx - tp.width / 2, o.dy);
-  } else if (align == TextAlign.right) {
-    p = Offset(o.dx - tp.width, o.dy);
-  }
-  tp.paint(c, p);
+  )..layout(maxWidth: 400);
+  tp.paint(c, o);
 }
 
 enum AppMode { match, practice }
 enum ViewAngle { frontOn, stumpCam, sideOn, aerial }
-
 extension ViewAngleX on ViewAngle {
-  String get shortLabel => switch (this) {
-        ViewAngle.frontOn => 'FRONT-ON',
-        ViewAngle.stumpCam => 'STUMP CAM',
-        ViewAngle.sideOn => 'SIDE-ON',
-        ViewAngle.aerial => 'AERIAL',
-      };
+  String get shortLabel => ['FRONT-ON', 'STUMP CAM', 'SIDE-ON', 'AERIAL'][index];
 }
 
 enum BallWear { brandNew, semiWorn, reverse, deteriorated }
-
 extension BallWearX on BallWear {
-  String get label => switch (this) {
-        BallWear.brandNew => 'Brand New',
-        BallWear.semiWorn => 'Semi-Worn',
-        BallWear.reverse => 'Reverse Swing',
-        BallWear.deteriorated => 'Deteriorated',
-      };
+  String get label => ['Brand New', 'Semi-Worn', 'Reverse Swing', 'Deteriorated'][index];
 }
 
 enum PitchCond { greenSeamer, hardBouncy, dryDusty, cracked }
-
-extension PitchCondX on PitchCond {
-  String get label => switch (this) {
-        PitchCond.greenSeamer => 'Green Seamer',
-        PitchCond.hardBouncy => 'Hard & Bouncy',
-        PitchCond.dryDusty => 'Dry & Dusty',
-        PitchCond.cracked => 'Day 5 Cracked',
-      };
-}
-
 enum PitchLength { yorker, full, good, shortPitch, bouncer }
-
 extension PitchLengthX on PitchLength {
-  String get label => switch (this) {
-        PitchLength.yorker => 'YORKER',
-        PitchLength.full => 'FULL LENGTH',
-        PitchLength.good => 'GOOD LENGTH',
-        PitchLength.shortPitch => 'SHORT PITCH',
-        PitchLength.bouncer => 'BOUNCER',
-      };
-  String get speech => switch (this) {
-        PitchLength.yorker => 'Yorker',
-        PitchLength.full => 'Full length',
-        PitchLength.good => 'Good length',
-        PitchLength.shortPitch => 'Short pitch',
-        PitchLength.bouncer => 'Bouncer',
-      };
+  String get label => ['YORKER', 'FULL LENGTH', 'GOOD LENGTH', 'SHORT PITCH', 'BOUNCER'][index];
+  String get speech => ['Yorker', 'Full length', 'Good length', 'Short pitch', 'Bouncer'][index];
 }
 
 enum LineCorridor { outsideOff, stumps, downLeg }
-
 extension LineCorridorX on LineCorridor {
-  String get label => switch (this) {
-        LineCorridor.outsideOff => 'OUTSIDE OFF',
-        LineCorridor.stumps => 'STUMPS',
-        LineCorridor.downLeg => 'DOWN LEG',
-      };
-  String get speech => switch (this) {
-        LineCorridor.outsideOff => 'Outside off',
-        LineCorridor.stumps => 'On the stumps',
-        LineCorridor.downLeg => 'Down the leg side',
-      };
+  String get label => ['OUTSIDE OFF', 'STUMPS', 'DOWN LEG'][index];
+  String get speech => ['Outside off', 'On the stumps', 'Down the leg side'][index];
 }
 
 enum Light { green, amber, red }
 
 class Vec3 {
-  final double x;
-  final double y;
-  final double z;
+  final double x, y, z;
   const Vec3(this.x, this.y, this.z);
   Vec3 operator -(Vec3 o) => Vec3(x - o.x, y - o.y, z - o.z);
   double dot(Vec3 o) => x * o.x + y * o.y + z * o.z;
@@ -170,33 +101,15 @@ class Projected {
 }
 
 class CameraRig {
-  final Vec3 pos;
-  final Vec3 target;
-  final Vec3 up;
-  final double vfov;
-  final double gain;
-  const CameraRig({
-    required this.pos,
-    required this.target,
-    required this.up,
-    required this.vfov,
-    required this.gain,
-  });
-
-  static const CameraRig frontOn = CameraRig(
-      pos: Vec3(0, 4.4, 27), target: Vec3(0, 0, 4), up: Vec3(0, 1, 0), vfov: 56, gain: 2.0);
-  static const CameraRig stumpCam = CameraRig(
-      pos: Vec3(0, 0.75, -2.2), target: Vec3(0, 1.2, 12), up: Vec3(0, 1, 0), vfov: 50, gain: 1.6);
-  static const CameraRig sideOn = CameraRig(
-      pos: Vec3(26, 1.8, 10), target: Vec3(0, 1.8, 10), up: Vec3(0, 1, 0), vfov: 27, gain: 1.0);
-  static const CameraRig aerial = CameraRig(
-      pos: Vec3(0, 34, 10), target: Vec3(0, 0, 10), up: Vec3(-1, 0, 0), vfov: 21, gain: 3.0);
+  final Vec3 pos, target, up;
+  final double vfov, gain;
+  const CameraRig({required this.pos, required this.target, required this.up, required this.vfov, required this.gain});
 
   static CameraRig of(ViewAngle v) => switch (v) {
-        ViewAngle.frontOn => frontOn,
-        ViewAngle.stumpCam => stumpCam,
-        ViewAngle.sideOn => sideOn,
-        ViewAngle.aerial => aerial,
+        ViewAngle.frontOn => const CameraRig(pos: Vec3(0, 4.4, 27), target: Vec3(0, 0, 4), up: Vec3(0, 1, 0), vfov: 56, gain: 2.0),
+        ViewAngle.stumpCam => const CameraRig(pos: Vec3(0, 0.75, -2.2), target: Vec3(0, 1.2, 12), up: Vec3(0, 1, 0), vfov: 50, gain: 1.6),
+        ViewAngle.sideOn => const CameraRig(pos: Vec3(26, 1.8, 10), target: Vec3(0, 1.8, 10), up: Vec3(0, 1, 0), vfov: 27, gain: 1.0),
+        ViewAngle.aerial => const CameraRig(pos: Vec3(0, 34, 10), target: Vec3(0, 0, 10), up: Vec3(-1, 0, 0), vfov: 21, gain: 3.0),
       };
 
   Projected? project(Vec3 w, Size size) {
@@ -208,297 +121,129 @@ class CameraRig {
     final double zc = d.dot(f);
     if (zc < 0.35) return null;
     final double focal = size.height * 0.5 / tan(vfov * pi / 360.0);
-    final double sx = size.width * 0.5 + d.dot(r) / zc * focal;
-    final double sy = size.height * 0.5 - d.dot(u) / zc * focal;
-    return Projected(Offset(sx, sy), focal / zc);
+    return Projected(Offset(size.width * 0.5 + d.dot(r) / zc * focal, size.height * 0.5 - d.dot(u) / zc * focal), focal / zc);
   }
 }
+
 class BallOutcome {
   final int runs;
   final bool wicket;
-  final bool wide;
-  const BallOutcome({this.runs = 0, this.wicket = false, this.wide = false});
+  const BallOutcome({this.runs = 0, this.wicket = false});
   static const BallOutcome wicketBall = BallOutcome(wicket: true);
 }
 
 class Delivery {
   final int id;
-  final double releaseSpeed;
-  final double pitchSpeed;
+  final double releaseSpeed, pitchSpeed, bounceZ, bounceX, releaseX, releaseY, swingDeg, swingM, swingExp, seamMm, seamM, slopeM, finalX, finalY, impactX;
   final PitchLength length;
   final LineCorridor line;
-  final double bounceZ;
-  final double bounceX;
-  final double releaseX;
-  final double releaseY;
-  final double swingDeg;
-  final double swingM;
-  final double swingExp;
-  final double seamMm;
-  final double seamM;
-  final double slopeM;
-  final double finalX;
-  final double finalY;
-  final double impactX;
-  final bool hitsStumps;
-  final BallWear wear;
-  final PitchCond pitchCond;
+  final bool hitsStumps, hasEdge, isOpticalLive;
   final int coach;
-  final String tip;
-  final bool hasEdge;
-  final String wicketKind;
-  final bool isOpticalLive;
+  final String tip, wicketKind;
   String outcome = '-';
 
   Delivery({
-    required this.id,
-    required this.releaseSpeed,
-    required this.pitchSpeed,
-    required this.length,
-    required this.line,
-    required this.bounceZ,
-    required this.bounceX,
-    required this.releaseX,
-    required this.releaseY,
-    required this.swingDeg,
-    required this.swingM,
-    required this.swingExp,
-    required this.seamMm,
-    required this.seamM,
-    required this.slopeM,
-    required this.finalX,
-    required this.finalY,
-    required this.impactX,
-    required this.hitsStumps,
-    required this.wear,
-    required this.pitchCond,
-    required this.coach,
-    required this.tip,
-    required this.hasEdge,
-    required this.wicketKind,
-    this.isOpticalLive = false,
+    required this.id, required this.releaseSpeed, required this.pitchSpeed, required this.length, required this.line,
+    required this.bounceZ, required this.bounceX, required this.releaseX, required this.releaseY, required this.swingDeg,
+    required this.swingM, required this.swingExp, required this.seamMm, required this.seamM, required this.slopeM,
+    required this.finalX, required this.finalY, required this.impactX, required this.hitsStumps, required this.coach,
+    required this.tip, required this.hasEdge, required this.wicketKind, this.isOpticalLive = false,
   });
 
-  String get swingLabel =>
-      '${swingDeg.abs().toStringAsFixed(1)}° ${swingDeg >= 0 ? 'AWAY' : 'IN'}${wear == BallWear.reverse ? ' REV' : ''}';
-  String get seamLabel => '${seamMm.abs().round()} mm';
+  String get swingLabel => '${swingDeg.abs().toStringAsFixed(1)}° ${swingDeg >= 0 ? 'AWAY' : 'IN'}';
 }
 
 class PhysicsEngine {
-  static Delivery generate({
-    required Random rnd,
-    required int id,
-    required BallWear wear,
-    required PitchCond pitch,
-    required double target,
-    double? measuredOpticalSpeed,
-    double? measuredLineX,
-    BallOutcome? outcome,
-  }) {
-    double gauss() => (rnd.nextDouble() + rnd.nextDouble() + rnd.nextDouble() - 1.5) / 1.5;
-    final double speed = measuredOpticalSpeed != null
-        ? (clampD(measuredOpticalSpeed, 60, 158) * 10).round() / 10
-        : (clampD(target + gauss() * 9, 115, 152) * 10).round() / 10;
-
-    final double dropBase = switch (pitch) {
-      PitchCond.greenSeamer => 0.082,
-      PitchCond.hardBouncy => 0.072,
-      PitchCond.dryDusty => 0.104,
-      PitchCond.cracked => 0.095,
-    };
-    final double pitchSpeed = speed * (1 - dropBase);
-
+  static Delivery generate({required Random rnd, required int id, required BallWear wear, required PitchCond pitch, required double target, double? optSpeed, double? optX, BallOutcome? outcome}) {
+    final double speed = optSpeed != null ? (clampD(optSpeed, 60, 158) * 10).round() / 10 : (clampD(target + (rnd.nextDouble() - 0.5) * 16, 115, 152) * 10).round() / 10;
+    final double pitchSpeed = speed * 0.91;
     String kind = '';
     bool biasStumps = false;
     if (outcome != null && outcome.wicket) {
-      final double r = rnd.nextDouble();
-      kind = r < 0.35 ? 'BOWLED' : (r < 0.60 ? 'LBW' : 'CAUGHT');
-      biasStumps = kind != 'CAUGHT';
+      kind = rnd.nextBool() ? 'BOWLED' : 'LBW';
+      biasStumps = true;
     }
-
-    final double zb = biasStumps ? (0.8 + rnd.nextDouble() * 4.5) : (0.6 + rnd.nextDouble() * 9.2);
-    final PitchLength len = zb < 2.0
-        ? PitchLength.yorker
-        : (zb < 4.0
-            ? PitchLength.full
-            : (zb < 6.0
-                ? PitchLength.good
-                : (zb < 8.0 ? PitchLength.shortPitch : PitchLength.bouncer)));
-
-    final double xr = -0.1 + rnd.nextDouble() * 0.5;
-    final double yr = 2.0 + rnd.nextDouble() * 0.28;
-    final double xb = measuredLineX != null
-        ? clampD(measuredLineX, -0.85, 0.95)
-        : (biasStumps
-            ? clampD(gauss() * 0.08, -0.11, 0.11)
-            : clampD(0.10 + gauss() * 0.38, -0.85, 0.95));
-    final LineCorridor line = xb > 0.15
-        ? LineCorridor.outsideOff
-        : (xb < -0.15 ? LineCorridor.downLeg : LineCorridor.stumps);
-
-    final double maxSw = switch (wear) {
-      BallWear.brandNew => 2.6,
-      BallWear.semiWorn => 1.7,
-      BallWear.reverse => 3.4,
-      BallWear.deteriorated => 0.7,
-    };
-    final double swingExp = wear == BallWear.reverse ? 3.6 : 1.9;
-    final double swingDeg = (rnd.nextBool() ? 1.0 : -1.0) * maxSw * (0.4 + 0.6 * rnd.nextDouble());
+    final double zb = biasStumps ? (1.0 + rnd.nextDouble() * 4.0) : (0.8 + rnd.nextDouble() * 8.5);
+    final PitchLength len = zb < 2.0 ? PitchLength.yorker : (zb < 4.0 ? PitchLength.full : (zb < 6.0 ? PitchLength.good : (zb < 8.0 ? PitchLength.shortPitch : PitchLength.bouncer)));
+    final double xr = -0.1 + rnd.nextDouble() * 0.4;
+    final double yr = 2.05;
+    final double xb = optX != null ? clampD(optX, -0.8, 0.9) : (biasStumps ? 0.02 : clampD((rnd.nextDouble() - 0.45) * 0.9, -0.8, 0.9));
+    final LineCorridor line = xb > 0.15 ? LineCorridor.outsideOff : (xb < -0.15 ? LineCorridor.downLeg : LineCorridor.stumps);
+    final double swingDeg = (rnd.nextBool() ? 1.0 : -1.0) * (wear == BallWear.reverse ? 3.1 : 1.8);
     final double swingM = (19.1 - zb) * tan(swingDeg * pi / 180.0) * 0.5;
-
-    final double seamBase = switch (pitch) {
-      PitchCond.greenSeamer => 32.0,
-      PitchCond.hardBouncy => 14.0,
-      PitchCond.dryDusty => 8.0,
-      PitchCond.cracked => 38.0,
-    };
-    final double seamMm = seamBase * (0.5 + rnd.nextDouble()) * (rnd.nextBool() ? 1.0 : -1.0);
+    final double seamMm = 18.0 * (rnd.nextBool() ? 1.0 : -1.0);
     final double seamM = seamMm / 1000.0 * 2.2;
     final double slopeM = clampD((xb - xr) / (19.1 - zb) * zb * 0.9, -0.6, 0.6);
-
-    final double bf = pitch == PitchCond.hardBouncy ? 1.22 : (pitch == PitchCond.dryDusty ? 0.80 : 1.0);
-    final double finalY = biasStumps ? 0.38 : clampD((0.05 + zb * 0.105) * bf, 0.05, 2.1);
-    final double finalX = biasStumps ? clampD(xb * 0.5, -0.09, 0.09) : (xb + slopeM + seamM);
+    final double finalY = biasStumps ? 0.38 : clampD(0.08 + zb * 0.105, 0.05, 2.0);
+    final double finalX = biasStumps ? 0.01 : (xb + slopeM + seamM);
     final bool hits = finalX.abs() <= 0.1143 && finalY <= 0.711;
-    final double impactX = zb > 1.2 ? xb + (finalX - xb) * ((zb - 1.2) / zb) : xb;
-
-    int coach = (100 - (speed - target).abs() * 1.4 - (xb - 0.1).abs() * 35).round();
-    if (hits) coach += 6;
-    coach = clampI(coach, 42, 99);
-    final String tip = coach >= 85
-        ? 'Elite corridor delivery — upright seam and strong front-knee brace.'
-        : (xb > 0.35
-            ? 'Slightly wide — align front shoulder toward off-stump.'
-            : 'Good rhythm — snap the wrist behind the ball for late swing.');
-
+    final int coach = clampI((100 - (speed - target).abs() * 1.4 - (xb - 0.1).abs() * 30).round(), 45, 99);
     return Delivery(
-      id: id,
-      releaseSpeed: speed,
-      pitchSpeed: pitchSpeed,
-      length: len,
-      line: line,
-      bounceZ: zb,
-      bounceX: xb,
-      releaseX: xr,
-      releaseY: yr,
-      swingDeg: swingDeg,
-      swingM: swingM,
-      swingExp: swingExp,
-      seamMm: seamMm,
-      seamM: seamM,
-      slopeM: slopeM,
-      finalX: finalX,
-      finalY: finalY,
-      impactX: impactX,
-      hitsStumps: hits,
-      wear: wear,
-      pitchCond: pitch,
-      coach: coach,
-      tip: tip,
-      hasEdge: kind == 'CAUGHT' || rnd.nextDouble() < 0.12,
-      wicketKind: kind,
-      isOpticalLive: measuredOpticalSpeed != null,
+      id: id, releaseSpeed: speed, pitchSpeed: pitchSpeed, length: len, line: line, bounceZ: zb, bounceX: xb,
+      releaseX: xr, releaseY: yr, swingDeg: swingDeg, swingM: swingM, swingExp: 2.0, seamMm: seamMm, seamM: seamM,
+      slopeM: slopeM, finalX: finalX, finalY: finalY, impactX: xb, hitsStumps: hits, coach: coach,
+      tip: coach >= 85 ? 'Elite line and length — great wrist position.' : 'Focus on hitting top of off-stump.',
+      hasEdge: rnd.nextDouble() < 0.12, wicketKind: kind, isOpticalLive: optSpeed != null,
     );
   }
 }
 
 class TrajectoryPath {
-  static const int pre = 40;
-  static const int post = 26;
+  static const int pre = 40, post = 26;
   final List<Vec3> pts;
   const TrajectoryPath(this.pts);
   int get bounceIndex => pre;
 
   factory TrajectoryPath.build(Delivery d) {
     final List<Vec3> pts = <Vec3>[];
-    const double zr = 19.1;
     final double xAim = d.bounceX - d.swingM;
     for (int i = 0; i <= pre; i++) {
       final double s = i / pre;
-      pts.add(Vec3(
-        d.releaseX + (xAim - d.releaseX) * s + d.swingM * pow(s, d.swingExp),
-        d.releaseY * (1 - pow(s, 1.7)),
-        zr + (d.bounceZ - zr) * s,
-      ));
+      pts.add(Vec3(d.releaseX + (xAim - d.releaseX) * s + d.swingM * pow(s, d.swingExp), d.releaseY * (1 - pow(s, 1.7)), 19.1 + (d.bounceZ - 19.1) * s));
     }
     for (int i = 1; i <= post; i++) {
       final double s = i / post;
-      pts.add(Vec3(
-        d.bounceX + d.slopeM * s + d.seamM * (1 - (1 - s) * (1 - s)),
-        d.finalY * (1 - pow(1 - s, 1.8)),
-        d.bounceZ * (1 - s),
-      ));
+      pts.add(Vec3(d.bounceX + d.slopeM * s + d.seamM * (1 - (1 - s) * (1 - s)), d.finalY * (1 - pow(1 - s, 1.8)), d.bounceZ * (1 - s)));
     }
     return TrajectoryPath(pts);
   }
 }
 
 class DrsResult {
-  final Light pitching;
-  final Light impact;
-  final Light wickets;
-  final String pitchingText;
-  final String impactText;
-  final String wicketsText;
-  final String verdict;
+  final Light pitching, impact, wickets;
+  final String pitchingText, impactText, wicketsText, verdict, speech;
   final Color verdictColor;
-  final String speech;
-  const DrsResult({
-    required this.pitching,
-    required this.impact,
-    required this.wickets,
-    required this.pitchingText,
-    required this.impactText,
-    required this.wicketsText,
-    required this.verdict,
-    required this.verdictColor,
-    required this.speech,
-  });
+  const DrsResult({required this.pitching, required this.impact, required this.wickets, required this.pitchingText, required this.impactText, required this.wicketsText, required this.verdict, required this.verdictColor, required this.speech});
 }
 
 class DrsEngine {
   static DrsResult evaluate(Delivery d) {
     final Light pL = d.bounceX < -0.14 ? Light.red : Light.green;
-    final String pT = d.bounceX < -0.14 ? 'OUTSIDE LEG' : 'IN LINE';
     final Light iL = d.impactX.abs() <= 0.13 ? Light.green : Light.red;
-    final String iT = d.impactX.abs() <= 0.13 ? 'IN LINE' : 'OUTSIDE';
     final Light wL = d.hitsStumps ? Light.green : Light.red;
-    final String wT = d.hitsStumps ? 'HITTING' : 'MISSING';
-
     final bool isOut = !d.hasEdge && pL == Light.green && iL == Light.green && wL == Light.green;
-    final String verdict = d.hasEdge
-        ? (d.wicketKind == 'CAUGHT' ? 'OUT · CAUGHT BEHIND' : 'NOT OUT · BAT EDGE')
-        : (isOut ? 'OUT · LBW' : 'NOT OUT');
-    final Color vc = verdict.startsWith('OUT') ? Pal.red : Pal.green;
+    final String verdict = d.hasEdge ? 'NOT OUT · BAT EDGE' : (isOut ? 'OUT · LBW' : 'NOT OUT');
     return DrsResult(
-      pitching: pL,
-      impact: iL,
-      wickets: wL,
-      pitchingText: pT,
-      impactText: iT,
-      wicketsText: wT,
-      verdict: verdict,
-      verdictColor: vc,
-      speech: 'DRS Review. Pitching $pT, Impact $iT, Wickets $wT. Decision: $verdict.',
+      pitching: pL, impact: iL, wickets: wL,
+      pitchingText: pL == Light.green ? 'IN LINE' : 'OUTSIDE LEG',
+      impactText: iL == Light.green ? 'IN LINE' : 'OUTSIDE',
+      wicketsText: wL == Light.green ? 'HITTING' : 'MISSING',
+      verdict: verdict, verdictColor: isOut ? Pal.red : Pal.green,
+      speech: 'DRS Review. Decision: $verdict.',
     );
   }
 }
 
 class Batter {
   String name;
-  int runs = 0;
-  int balls = 0;
-  int fours = 0;
-  int sixes = 0;
+  int runs = 0, balls = 0, fours = 0, sixes = 0;
   Batter(this.name);
   double get sr => balls == 0 ? 0.0 : runs * 100.0 / balls;
 }
 
 class Bowler {
   String name;
-  int legalBalls = 0;
-  int runs = 0;
-  int wickets = 0;
+  int legalBalls = 0, runs = 0, wickets = 0;
   Bowler(this.name);
   String get overs => '${legalBalls ~/ 6}.${legalBalls % 6}';
   double get eco => legalBalls == 0 ? 0.0 : runs * 6.0 / legalBalls;
@@ -509,23 +254,20 @@ class BallDot {
   final Color color;
   const BallDot(this.label, this.color);
 }
+
 class UserProfile {
-  final String name;
-  final String phone;
-  final String gmail;
+  final String name, phone, gmail;
   const UserProfile({required this.name, required this.phone, required this.gmail});
 }
 
 class CricPrismApp extends StatefulWidget {
   const CricPrismApp({super.key});
-
   @override
   State<CricPrismApp> createState() => _CricPrismAppState();
 }
 
 class _CricPrismAppState extends State<CricPrismApp> {
   UserProfile? _user;
-
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -534,10 +276,7 @@ class _CricPrismAppState extends State<CricPrismApp> {
       theme: ThemeData.dark().copyWith(scaffoldBackgroundColor: Colors.black),
       home: _user == null
           ? LoginOtpScreen(onVerified: (UserProfile p) => setState(() => _user = p))
-          : CricPrismHome(
-              user: _user!,
-              onLogout: () => setState(() => _user = null),
-            ),
+          : CricPrismHome(user: _user!, onLogout: () => setState(() => _user = null)),
     );
   }
 }
@@ -545,7 +284,6 @@ class _CricPrismAppState extends State<CricPrismApp> {
 class LoginOtpScreen extends StatefulWidget {
   final ValueChanged<UserProfile> onVerified;
   const LoginOtpScreen({super.key, required this.onVerified});
-
   @override
   State<LoginOtpScreen> createState() => _LoginOtpScreenState();
 }
@@ -556,14 +294,10 @@ class _LoginOtpScreenState extends State<LoginOtpScreen> {
   final TextEditingController _gmailCtrl = TextEditingController();
   final TextEditingController _otpCtrl = TextEditingController();
   final FlutterTts _tts = FlutterTts();
-
-  String? _generatedOtp;
-  String? _errorMsg;
+  String? _generatedOtp, _errorMsg;
 
   Future<void> _sendOtp() async {
-    final String phone = _phoneCtrl.text.trim();
-    final String gmail = _gmailCtrl.text.trim();
-    if (phone.length < 10 || !gmail.contains('@')) {
+    if (_phoneCtrl.text.trim().length < 10 || !_gmailCtrl.text.contains('@')) {
       setState(() => _errorMsg = 'Enter valid 10-digit Mobile Number & Gmail ID.');
       return;
     }
@@ -573,35 +307,20 @@ class _LoginOtpScreenState extends State<LoginOtpScreen> {
       _errorMsg = null;
     });
     try {
-      await _tts.setLanguage('en-US');
-      await _tts.speak('Your CricPrism verification O T P is $code');
+      await _tts.speak('Your CricPrism O T P is $code');
     } catch (_) {}
   }
 
   void _verifyOtp() {
-    if (_generatedOtp == null) {
-      setState(() => _errorMsg = 'Tap SEND OTP first.');
-      return;
-    }
-    if (_otpCtrl.text.trim() == _generatedOtp) {
+    if (_generatedOtp != null && _otpCtrl.text.trim() == _generatedOtp) {
       widget.onVerified(UserProfile(
-        name: _nameCtrl.text.trim().isEmpty ? 'Athlete' : _nameCtrl.text.trim(),
+        name: _nameCtrl.text.trim().isEmpty ? 'Vishal' : _nameCtrl.text.trim(),
         phone: '+91 ${_phoneCtrl.text.trim()}',
         gmail: _gmailCtrl.text.trim(),
       ));
     } else {
-      setState(() => _errorMsg = 'Invalid OTP. Please check the 4-digit code.');
+      setState(() => _errorMsg = 'Invalid OTP. Check the 4-digit code.');
     }
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _phoneCtrl.dispose();
-    _gmailCtrl.dispose();
-    _otpCtrl.dispose();
-    _tts.stop();
-    super.dispose();
   }
 
   @override
@@ -612,119 +331,38 @@ class _LoginOtpScreenState extends State<LoginOtpScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Container(
-            width: 540,
+            width: 520,
             padding: const EdgeInsets.all(18),
             decoration: panelDeco(radius: 18, border: Pal.cyan),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    const Icon(Icons.sports_cricket, color: Pal.cyan, size: 24),
-                    const SizedBox(width: 8),
-                    Text('CRICPRISM · ATHLETE LOGIN',
-                        style: ts(16, color: Pal.cyan, w: FontWeight.w900, ls: 1.5)),
-                  ],
-                ),
+                Text('CRICPRISM · ATHLETE LOGIN', style: ts(16, color: Pal.cyan, w: FontWeight.w900, ls: 1.5)),
                 const SizedBox(height: 12),
                 Row(
                   children: <Widget>[
-                    Expanded(
-                      child: TextField(
-                        controller: _nameCtrl,
-                        style: ts(12),
-                        decoration: const InputDecoration(
-                          labelText: 'Player Name',
-                          prefixIcon: Icon(Icons.person, size: 18, color: Pal.cyan),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
+                    Expanded(child: TextField(controller: _nameCtrl, decoration: const InputDecoration(labelText: 'Player Name', isDense: true))),
                     const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: _phoneCtrl,
-                        keyboardType: TextInputType.phone,
-                        maxLength: 10,
-                        style: ts(12),
-                        decoration: const InputDecoration(
-                          labelText: 'Mobile Number (+91)',
-                          counterText: '',
-                          prefixIcon: Icon(Icons.phone_android, size: 18, color: Pal.green),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
+                    Expanded(child: TextField(controller: _phoneCtrl, keyboardType: TextInputType.phone, maxLength: 10, decoration: const InputDecoration(labelText: 'Mobile (+91)', counterText: '', isDense: true))),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Row(
                   children: <Widget>[
-                    Expanded(
-                      flex: 3,
-                      child: TextField(
-                        controller: _gmailCtrl,
-                        keyboardType: TextInputType.emailAddress,
-                        style: ts(12),
-                        decoration: const InputDecoration(
-                          labelText: 'Gmail ID (example@gmail.com)',
-                          prefixIcon: Icon(Icons.email, size: 18, color: Pal.amber),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
+                    Expanded(child: TextField(controller: _gmailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Gmail ID', isDense: true))),
                     const SizedBox(width: 10),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Pal.cyan,
-                        foregroundColor: Colors.black,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                      ),
-                      onPressed: _sendOtp,
-                      child: Text('SEND OTP', style: ts(11, color: Colors.black, w: FontWeight.w900)),
-                    ),
+                    ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Pal.cyan, foregroundColor: Colors.black), onPressed: _sendOtp, child: const Text('SEND OTP')),
                   ],
                 ),
                 if (_generatedOtp != null) ...<Widget>[
                   const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: tint(Pal.green, 0.2),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Pal.green),
-                    ),
-                    child: Text('SMS / GMAIL OTP CODE: $_generatedOtp',
-                        style: ts(12, color: Pal.green, w: FontWeight.w900, ls: 1.5)),
-                  ),
-                  const SizedBox(height: 10),
+                  Text('OTP CODE: $_generatedOtp', style: ts(13, color: Pal.green, w: FontWeight.w900, ls: 2)),
+                  const SizedBox(height: 8),
                   Row(
                     children: <Widget>[
-                      Expanded(
-                        child: TextField(
-                          controller: _otpCtrl,
-                          keyboardType: TextInputType.number,
-                          maxLength: 4,
-                          style: ts(14, w: FontWeight.w900, ls: 3),
-                          decoration: const InputDecoration(
-                            labelText: 'Enter 4-Digit OTP',
-                            counterText: '',
-                            prefixIcon: Icon(Icons.lock_open, size: 18, color: Pal.purple),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
+                      Expanded(child: TextField(controller: _otpCtrl, keyboardType: TextInputType.number, maxLength: 4, decoration: const InputDecoration(labelText: 'Enter 4-Digit OTP', counterText: '', isDense: true))),
                       const SizedBox(width: 12),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Pal.green,
-                          foregroundColor: Colors.black,
-                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                        ),
-                        onPressed: _verifyOtp,
-                        child: Text('VERIFY & ENTER', style: ts(11.5, color: Colors.black, w: FontWeight.w900)),
-                      ),
+                      ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Pal.green, foregroundColor: Colors.black), onPressed: _verifyOtp, child: const Text('VERIFY & ENTER')),
                     ],
                   ),
                 ],
@@ -741,33 +379,14 @@ class _LoginOtpScreenState extends State<LoginOtpScreen> {
   }
 }
 
-class SnickoPainter extends CustomPainter {
-  final bool hasEdge;
-  final int seed;
-  SnickoPainter({required this.hasEdge, required this.seed});
+  Widget _btn(String label, Color col, VoidCallback onTap) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: SizedBox(width: double.infinity, height: 32, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: tint(col, 0.28), padding: EdgeInsets.zero), onPressed: onTap, child: Text(label, style: ts(10, color: col, w: FontWeight.w900)))),
+      );
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF040A14));
-    final Random rnd = Random(seed);
-    final Path p = Path()..moveTo(0, size.height * 0.5);
-    for (int i = 0; i <= 80; i++) {
-      final double x = (i / 80) * size.width;
-      double amp = 3.0 + rnd.nextDouble() * 4.0;
-      if (hasEdge && (i - 40).abs() <= 2) amp = size.height * 0.44;
-      p.lineTo(x, size.height * 0.5 + (i.isEven ? -amp : amp));
-    }
-    canvas.drawPath(
-      p,
-      Paint()
-        ..color = hasEdge ? Pal.amber : Pal.green
-        ..strokeWidth = 2
-        ..style = PaintingStyle.stroke,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
+  Widget _qBtn(String label, Color col, VoidCallback onTap) => Expanded(
+        child: Padding(padding: const EdgeInsets.all(2), child: SizedBox(height: 34, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: tint(col, 0.28), padding: EdgeInsets.zero), onPressed: onTap, child: Text(label, style: ts(12, color: col, w: FontWeight.w900))))),
+      );
 }
 
 class TracerPainter extends CustomPainter {
@@ -775,70 +394,29 @@ class TracerPainter extends CustomPainter {
   final TrajectoryPath? path;
   final ViewAngle view;
   final Animation<double> anim;
-
   TracerPainter({required this.d, required this.path, required this.view, required this.anim}) : super(repaint: anim);
 
   @override
   void paint(Canvas canvas, Size size) {
     final CameraRig rig = CameraRig.of(view);
-    final List<Vec3> c = <Vec3>[
-      const Vec3(-1.52, 0, -0.3),
-      const Vec3(1.52, 0, -0.3),
-      const Vec3(1.52, 0, 20.4),
-      const Vec3(-1.52, 0, 20.4),
-    ];
-    final List<Projected?> pc = c.map((Vec3 v) => rig.project(v, size)).toList();
-    if (!pc.contains(null)) {
-      final Path poly = Path()
-        ..moveTo(pc[0]!.o.dx, pc[0]!.o.dy)
-        ..lineTo(pc[1]!.o.dx, pc[1]!.o.dy)
-        ..lineTo(pc[2]!.o.dx, pc[2]!.o.dy)
-        ..lineTo(pc[3]!.o.dx, pc[3]!.o.dy)
-        ..close();
-      canvas.drawPath(poly, Paint()..color = tint(Pal.cyan, 0.08));
-      canvas.drawPath(poly, Paint()..color = tint(Pal.cyan, 0.35)..style = PaintingStyle.stroke..strokeWidth = 1.4);
-    }
-
     for (final double sx in <double>[-0.11, 0, 0.11]) {
       final Projected? b = rig.project(Vec3(sx, 0, 0), size);
       final Projected? t = rig.project(Vec3(sx, 0.71, 0), size);
-      if (b != null && t != null) {
-        canvas.drawLine(b.o, t.o, Paint()..color = (d?.hitsStumps ?? false) ? Pal.red : Colors.white70..strokeWidth = 2.4);
-      }
+      if (b != null && t != null) canvas.drawLine(b.o, t.o, Paint()..color = (d?.hitsStumps ?? false) ? Pal.red : Colors.white70..strokeWidth = 2.4);
     }
-
-    final TrajectoryPath? tp = path;
-    if (d == null || tp == null) return;
-    final int count = max(2, (tp.pts.length * anim.value).round());
+    if (d == null || path == null) return;
+    final int count = max(2, (path!.pts.length * anim.value).round());
     final Path curve = Path();
     bool started = false;
-    Offset? bounceO;
     Offset? headO;
-
-    for (int i = 0; i < count && i < tp.pts.length; i++) {
-      final Projected? pr = rig.project(tp.pts[i], size);
+    for (int i = 0; i < count && i < path!.pts.length; i++) {
+      final Projected? pr = rig.project(path!.pts[i], size);
       if (pr == null) continue;
-      if (!started) {
-        curve.moveTo(pr.o.dx, pr.o.dy);
-        started = true;
-      } else {
-        curve.lineTo(pr.o.dx, pr.o.dy);
-      }
-      if (i == tp.bounceIndex) bounceO = pr.o;
+      if (!started) { curve.moveTo(pr.o.dx, pr.o.dy); started = true; } else { curve.lineTo(pr.o.dx, pr.o.dy); }
       headO = pr.o;
     }
-
-    if (started) {
-      canvas.drawPath(curve, Paint()..color = tint(Pal.cyan, 0.38)..strokeWidth = 8..style = PaintingStyle.stroke);
-      canvas.drawPath(curve, Paint()..color = Pal.amber..strokeWidth = 3..style = PaintingStyle.stroke);
-    }
-    if (bounceO != null) {
-      canvas.drawCircle(bounceO, 6, Paint()..color = Pal.red);
-      drawText(canvas, d!.length.label, bounceO.translate(8, -6), color: Pal.amber, size: 9.5);
-    }
-    if (headO != null) {
-      canvas.drawCircle(headO, 5, Paint()..color = Colors.white);
-    }
+    if (started) canvas.drawPath(curve, Paint()..color = Pal.amber..strokeWidth = 3..style = PaintingStyle.stroke);
+    if (headO != null) canvas.drawCircle(headO, 5, Paint()..color = Colors.white);
   }
 
   @override
