@@ -401,7 +401,7 @@ class TracerPainter extends CustomPainter {
     for (final double sx in <double>[-0.11, 0, 0.11]) {
       final Projected? b = rig.project(Vec3(sx, 0, 0), size);
       final Projected? t = rig.project(Vec3(sx, 0.71, 0), size);
-      if (b != null && t != null) canvas.drawLine(b.o, t.o, Paint()..color = (d?.hitsStumps ?? false) ? Pal.red : Colors.white70..strokeWidth = 2.4);
+      if (b != null && t != null) canvas.drawLine(b.o, t.o, (Paint()..color = (d?.hitsStumps ?? false) ? Pal.red : Colors.white70)..strokeWidth = 2.4);
     }
     if (d == null || path == null) return;
     final int count = max(2, (path!.pts.length * anim.value).round());
