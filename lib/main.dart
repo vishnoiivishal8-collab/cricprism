@@ -47,26 +47,12 @@ BoxDecoration panelDeco({double radius = 12, Color? border}) => BoxDecoration(
       border: Border.all(color: border ?? tint(Pal.cyan, 0.28)),
     );
 
-void drawText(Canvas c, String s, Offset o, {Color color = Colors.white, double size = 11, FontWeight weight = FontWeight.w700}) {
-  final TextPainter tp = TextPainter(
-    text: TextSpan(text: s, style: TextStyle(color: color, fontSize: size, fontWeight: weight)),
-    textDirection: TextDirection.ltr,
-  )..layout(maxWidth: 400);
-  tp.paint(c, o);
-}
-
 enum AppMode { match, practice }
 enum ViewAngle { frontOn, stumpCam, sideOn, aerial }
 extension ViewAngleX on ViewAngle {
   String get shortLabel => ['FRONT-ON', 'STUMP CAM', 'SIDE-ON', 'AERIAL'][index];
 }
 
-enum BallWear { brandNew, semiWorn, reverse, deteriorated }
-extension BallWearX on BallWear {
-  String get label => ['Brand New', 'Semi-Worn', 'Reverse Swing', 'Deteriorated'][index];
-}
-
-enum PitchCond { greenSeamer, hardBouncy, dryDusty, cracked }
 enum PitchLength { yorker, full, good, shortPitch, bouncer }
 extension PitchLengthX on PitchLength {
   String get label => ['YORKER', 'FULL LENGTH', 'GOOD LENGTH', 'SHORT PITCH', 'BOUNCER'][index];
@@ -76,7 +62,6 @@ extension PitchLengthX on PitchLength {
 enum LineCorridor { outsideOff, stumps, downLeg }
 extension LineCorridorX on LineCorridor {
   String get label => ['OUTSIDE OFF', 'STUMPS', 'DOWN LEG'][index];
-  String get speech => ['Outside off', 'On the stumps', 'Down the leg side'][index];
 }
 
 enum Light { green, amber, red }
@@ -133,57 +118,48 @@ class BallOutcome {
 }
 
 class Delivery {
-  final int id;
-  final double releaseSpeed, pitchSpeed, bounceZ, bounceX, releaseX, releaseY, swingDeg, swingM, swingExp, seamMm, seamM, slopeM, finalX, finalY, impactX;
+  final int id, coach;
+  final double releaseSpeed, bounceZ, bounceX, releaseX, releaseY, swingDeg, swingM, seamM, slopeM, finalX, finalY, impactX;
   final PitchLength length;
   final LineCorridor line;
   final bool hitsStumps, hasEdge, isOpticalLive;
-  final int coach;
-  final String tip, wicketKind;
+  final String tip;
   String outcome = '-';
 
   Delivery({
-    required this.id, required this.releaseSpeed, required this.pitchSpeed, required this.length, required this.line,
-    required this.bounceZ, required this.bounceX, required this.releaseX, required this.releaseY, required this.swingDeg,
-    required this.swingM, required this.swingExp, required this.seamMm, required this.seamM, required this.slopeM,
-    required this.finalX, required this.finalY, required this.impactX, required this.hitsStumps, required this.coach,
-    required this.tip, required this.hasEdge, required this.wicketKind, this.isOpticalLive = false,
+    required this.id, required this.releaseSpeed, required this.length, required this.line,
+    required this.bounceZ, required this.bounceX, required this.releaseX, required this.releaseY,
+    required this.swingDeg, required this.swingM, required this.seamM, required this.slopeM,
+    required this.finalX, required this.finalY, required this.impactX, required this.hitsStumps,
+    required this.coach, required this.tip, required this.hasEdge, this.isOpticalLive = false,
   });
 
   String get swingLabel => '${swingDeg.abs().toStringAsFixed(1)}° ${swingDeg >= 0 ? 'AWAY' : 'IN'}';
 }
 
 class PhysicsEngine {
-  static Delivery generate({required Random rnd, required int id, required BallWear wear, required PitchCond pitch, required double target, double? optSpeed, double? optX, BallOutcome? outcome}) {
+  static Delivery generate({required Random rnd, required int id, required double target, double? optSpeed, double? optX, BallOutcome? outcome}) {
     final double speed = optSpeed != null ? (clampD(optSpeed, 60, 158) * 10).round() / 10 : (clampD(target + (rnd.nextDouble() - 0.5) * 16, 115, 152) * 10).round() / 10;
-    final double pitchSpeed = speed * 0.91;
-    String kind = '';
-    bool biasStumps = false;
-    if (outcome != null && outcome.wicket) {
-      kind = rnd.nextBool() ? 'BOWLED' : 'LBW';
-      biasStumps = true;
-    }
+    final bool biasStumps = outcome != null && outcome.wicket;
     final double zb = biasStumps ? (1.0 + rnd.nextDouble() * 4.0) : (0.8 + rnd.nextDouble() * 8.5);
     final PitchLength len = zb < 2.0 ? PitchLength.yorker : (zb < 4.0 ? PitchLength.full : (zb < 6.0 ? PitchLength.good : (zb < 8.0 ? PitchLength.shortPitch : PitchLength.bouncer)));
     final double xr = -0.1 + rnd.nextDouble() * 0.4;
-    final double yr = 2.05;
     final double xb = optX != null ? clampD(optX, -0.8, 0.9) : (biasStumps ? 0.02 : clampD((rnd.nextDouble() - 0.45) * 0.9, -0.8, 0.9));
     final LineCorridor line = xb > 0.15 ? LineCorridor.outsideOff : (xb < -0.15 ? LineCorridor.downLeg : LineCorridor.stumps);
-    final double swingDeg = (rnd.nextBool() ? 1.0 : -1.0) * (wear == BallWear.reverse ? 3.1 : 1.8);
+    final double swingDeg = (rnd.nextBool() ? 1.0 : -1.0) * 1.9;
     final double swingM = (19.1 - zb) * tan(swingDeg * pi / 180.0) * 0.5;
-    final double seamMm = 18.0 * (rnd.nextBool() ? 1.0 : -1.0);
-    final double seamM = seamMm / 1000.0 * 2.2;
+    final double seamM = 0.035 * (rnd.nextBool() ? 1.0 : -1.0);
     final double slopeM = clampD((xb - xr) / (19.1 - zb) * zb * 0.9, -0.6, 0.6);
     final double finalY = biasStumps ? 0.38 : clampD(0.08 + zb * 0.105, 0.05, 2.0);
     final double finalX = biasStumps ? 0.01 : (xb + slopeM + seamM);
     final bool hits = finalX.abs() <= 0.1143 && finalY <= 0.711;
     final int coach = clampI((100 - (speed - target).abs() * 1.4 - (xb - 0.1).abs() * 30).round(), 45, 99);
     return Delivery(
-      id: id, releaseSpeed: speed, pitchSpeed: pitchSpeed, length: len, line: line, bounceZ: zb, bounceX: xb,
-      releaseX: xr, releaseY: yr, swingDeg: swingDeg, swingM: swingM, swingExp: 2.0, seamMm: seamMm, seamM: seamM,
+      id: id, releaseSpeed: speed, length: len, line: line, bounceZ: zb, bounceX: xb,
+      releaseX: xr, releaseY: 2.05, swingDeg: swingDeg, swingM: swingM, seamM: seamM,
       slopeM: slopeM, finalX: finalX, finalY: finalY, impactX: xb, hitsStumps: hits, coach: coach,
       tip: coach >= 85 ? 'Elite line and length — great wrist position.' : 'Focus on hitting top of off-stump.',
-      hasEdge: rnd.nextDouble() < 0.12, wicketKind: kind, isOpticalLive: optSpeed != null,
+      hasEdge: rnd.nextDouble() < 0.12, isOpticalLive: optSpeed != null,
     );
   }
 }
@@ -192,14 +168,13 @@ class TrajectoryPath {
   static const int pre = 40, post = 26;
   final List<Vec3> pts;
   const TrajectoryPath(this.pts);
-  int get bounceIndex => pre;
 
   factory TrajectoryPath.build(Delivery d) {
     final List<Vec3> pts = <Vec3>[];
     final double xAim = d.bounceX - d.swingM;
     for (int i = 0; i <= pre; i++) {
       final double s = i / pre;
-      pts.add(Vec3(d.releaseX + (xAim - d.releaseX) * s + d.swingM * pow(s, d.swingExp), d.releaseY * (1 - pow(s, 1.7)), 19.1 + (d.bounceZ - 19.1) * s));
+      pts.add(Vec3(d.releaseX + (xAim - d.releaseX) * s + d.swingM * pow(s, 2.0), d.releaseY * (1 - pow(s, 1.7)), 19.1 + (d.bounceZ - 19.1) * s));
     }
     for (int i = 1; i <= post; i++) {
       final double s = i / post;
@@ -210,25 +185,24 @@ class TrajectoryPath {
 }
 
 class DrsResult {
-  final Light pitching, impact, wickets;
   final String pitchingText, impactText, wicketsText, verdict, speech;
   final Color verdictColor;
-  const DrsResult({required this.pitching, required this.impact, required this.wickets, required this.pitchingText, required this.impactText, required this.wicketsText, required this.verdict, required this.verdictColor, required this.speech});
+  const DrsResult({required this.pitchingText, required this.impactText, required this.wicketsText, required this.verdict, required this.verdictColor, required this.speech});
 }
 
 class DrsEngine {
   static DrsResult evaluate(Delivery d) {
-    final Light pL = d.bounceX < -0.14 ? Light.red : Light.green;
-    final Light iL = d.impactX.abs() <= 0.13 ? Light.green : Light.red;
-    final Light wL = d.hitsStumps ? Light.green : Light.red;
-    final bool isOut = !d.hasEdge && pL == Light.green && iL == Light.green && wL == Light.green;
+    final bool pOk = d.bounceX >= -0.14;
+    final bool iOk = d.impactX.abs() <= 0.13;
+    final bool wOk = d.hitsStumps;
+    final bool isOut = !d.hasEdge && pOk && iOk && wOk;
     final String verdict = d.hasEdge ? 'NOT OUT · BAT EDGE' : (isOut ? 'OUT · LBW' : 'NOT OUT');
     return DrsResult(
-      pitching: pL, impact: iL, wickets: wL,
-      pitchingText: pL == Light.green ? 'IN LINE' : 'OUTSIDE LEG',
-      impactText: iL == Light.green ? 'IN LINE' : 'OUTSIDE',
-      wicketsText: wL == Light.green ? 'HITTING' : 'MISSING',
-      verdict: verdict, verdictColor: isOut ? Pal.red : Pal.green,
+      pitchingText: pOk ? 'IN LINE' : 'OUTSIDE LEG',
+      impactText: iOk ? 'IN LINE' : 'OUTSIDE',
+      wicketsText: wOk ? 'HITTING' : 'MISSING',
+      verdict: verdict,
+      verdictColor: isOut ? Pal.red : Pal.green,
       speech: 'DRS Review. Decision: $verdict.',
     );
   }
@@ -238,7 +212,6 @@ class Batter {
   String name;
   int runs = 0, balls = 0, fours = 0, sixes = 0;
   Batter(this.name);
-  double get sr => balls == 0 ? 0.0 : runs * 100.0 / balls;
 }
 
 class Bowler {
@@ -378,15 +351,17 @@ class _LoginOtpScreenState extends State<LoginOtpScreen> {
     );
   }
 }
-
-  Widget _btn(String label, Color col, VoidCallback onTap) => Padding(
-        padding: const EdgeInsets.only(bottom: 4),
-        child: SizedBox(width: double.infinity, height: 32, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: tint(col, 0.28), padding: EdgeInsets.zero), onPressed: onTap, child: Text(label, style: ts(10, color: col, w: FontWeight.w900)))),
-      );
-
-  Widget _qBtn(String label, Color col, VoidCallback onTap) => Expanded(
-        child: Padding(padding: const EdgeInsets.all(2), child: SizedBox(height: 34, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: tint(col, 0.28), padding: EdgeInsets.zero), onPressed: onTap, child: Text(label, style: ts(12, color: col, w: FontWeight.w900))))),
-      );
+                          child: Text(d == null ? 'AI COACH: Point camera at pitch & bowl a ball.' : 'AI COACH (${d.coach}/100): ${d.tip}', style: ts(12, color: Pal.green)),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class TracerPainter extends CustomPainter {
   final Delivery? d;
@@ -398,10 +373,13 @@ class TracerPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final CameraRig rig = CameraRig.of(view);
+    final Paint stumpPaint = Paint()
+      ..color = (d?.hitsStumps ?? false) ? Pal.red : Colors.white70
+      ..strokeWidth = 2.4;
     for (final double sx in <double>[-0.11, 0, 0.11]) {
       final Projected? b = rig.project(Vec3(sx, 0, 0), size);
       final Projected? t = rig.project(Vec3(sx, 0.71, 0), size);
-      if (b != null && t != null) canvas.drawLine(b.o, t.o, (Paint()..color = (d?.hitsStumps ?? false) ? Pal.red : Colors.white70)..strokeWidth = 2.4);
+      if (b != null && t != null) canvas.drawLine(b.o, t.o, stumpPaint);
     }
     if (d == null || path == null) return;
     final int count = max(2, (path!.pts.length * anim.value).round());
@@ -414,7 +392,13 @@ class TracerPainter extends CustomPainter {
       if (!started) { curve.moveTo(pr.o.dx, pr.o.dy); started = true; } else { curve.lineTo(pr.o.dx, pr.o.dy); }
       headO = pr.o;
     }
-    if (started) canvas.drawPath(curve, Paint()..color = Pal.amber..strokeWidth = 3..style = PaintingStyle.stroke);
+    if (started) {
+      final Paint trailPaint = Paint()
+        ..color = Pal.amber
+        ..strokeWidth = 3.0
+        ..style = PaintingStyle.stroke;
+      canvas.drawPath(curve, trailPaint);
+    }
     if (headO != null) canvas.drawCircle(headO, 5, Paint()..color = Colors.white);
   }
 

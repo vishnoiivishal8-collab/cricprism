@@ -1,50 +1,23 @@
 name: Build CricPrism APK
-
 on:
   push:
-    branches: [ main, master ]
-  workflow_dispatch:
-
+    branches: [ main ]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-
-      - name: Setup App Skeleton
-        run: |
-          mkdir -p /tmp/cric_src
-          cp lib/main.dart /tmp/cric_src/
-          rm -rf * .[^.]* || true
-          flutter create --org com.cricprism --project-name cricprism .
-          cp /tmp/cric_src/main.dart lib/main.dart
-          flutter pub add camera flutter_tts cupertino_icons
-
-      - name: Set Permissions & SDK
-        run: |
-          # minSdk 21 fix
-          find android/app -name "build.gradle*" -exec sed -i 's/minSdkVersion = flutter.minSdkVersion/minSdkVersion = 21/g' {} +
-          find android/app -name "build.gradle*" -exec sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 21/g' {} +
-          find android/app -name "build.gradle*" -exec sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 21/g' {} +
-          # Camera permissions
-          sed -i '/<application/i \    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.INTERNET"/>' android/app/src/main/AndroidManifest.xml
-
-      - name: Build APK
-        run: flutter analyze --no-fatal-infos && flutter build apk --debug
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
         with:
           name: CricPrism-App
-          path: build/app/outputs/flutter-apk/*.apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
