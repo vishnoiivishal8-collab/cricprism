@@ -1,3 +1,5 @@
+import 'login_screen.dart';
+import 'multi_cam_sync.dart';
 // CricPrism - live cricket broadcast overlay, optical ball-speed radar,
 // AI DRS and AI bowling coach. Single file. Packages: camera, flutter_tts.
 import 'dart:async';
@@ -1141,7 +1143,11 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return Scaffold(floatingActionButton: Row(mainAxisSize: MainAxisSize.min, children: [
+      FloatingActionButton.small(heroTag: "mc", backgroundColor: Colors.cyanAccent, onPressed: () => showModalBottomSheet(context: context, builder: (_) => const _MultiCamSheet()), child: const Icon(Icons.cast_connected, color: Colors.black)),
+      const SizedBox(width: 8),
+      FloatingActionButton.small(heroTag: "lg", backgroundColor: Colors.greenAccent, onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SupabaseLoginScreen(onAuthenticated: (n, e, g) => Navigator.pop(context)))), child: const Icon(Icons.person, color: Colors.black)),
+    ]), 
       resizeToAvoidBottomInset: true,
       body: Container(
         decoration: const BoxDecoration(
@@ -4135,4 +4141,36 @@ class SpeedGraphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant SpeedGraphPainter oldDelegate) => true;
+}
+
+class _MultiCamSheet extends StatefulWidget { const _MultiCamSheet(); @override State<_MultiCamSheet> createState() => _MultiCamSheetState(); }
+class _MultiCamSheetState extends State<_MultiCamSheet> {
+  final _sync = MultiCamSync();
+  final _ip = TextEditingController(text: MultiCamSync.defaultHotspotIp);
+  final List<String> _logs = [];
+  @override void initState() {
+    super.initState();
+    _sync.statusStream.listen((_) { if (mounted) setState(() {}); });
+    _sync.events.listen((e) { if (mounted) setState(() => _logs.insert(0, "${e.camLabel} ${e.type.name.toUpperCase()}")); });
+  }
+  @override void dispose() { _sync.dispose(); _ip.dispose(); super.dispose(); }
+  @override Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(14), color: const Color(0xFF0A0E17),
+    child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Text(_sync.statusMessage.isEmpty ? "Multi-Cam (Max 10)" : _sync.statusMessage, style: const TextStyle(color: Colors.cyanAccent)),
+      Row(children: [
+        ElevatedButton(onPressed: () => _sync.startHost(), child: const Text("HOST")),
+        const SizedBox(width: 8),
+        ElevatedButton(onPressed: () => _sync.join(_ip.text), child: const Text("JOIN")),
+        const SizedBox(width: 8),
+        ElevatedButton(onPressed: () => _sync.stop(), child: const Text("STOP")),
+      ]),
+      TextField(controller: _ip, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: "Host IP")),
+      Wrap(spacing: 8, children: [
+        ElevatedButton(onPressed: () => _sync.trigger(SyncEventType.release), child: const Text("RELEASE")),
+        ElevatedButton(onPressed: () => _sync.trigger(SyncEventType.impact), child: const Text("IMPACT")),
+      ]),
+      ..._logs.take(5).map((l) => Text(l, style: const TextStyle(color: Colors.white70, fontSize: 12))),
+    ]),
+  );
 }
