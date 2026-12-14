@@ -212,8 +212,8 @@ class Athlete {
   final String name;
   final String mobile;
   final String email;
-  final String style;
-  const Athlete(this.name, this.mobile, this.email, this.style);
+  String style;
+  Athlete(this.name, this.mobile, this.email, this.style);
 }
 
 // ============================================================================
@@ -974,6 +974,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _otpSent = false;
   String _code = '';
   String _error = '';
+  String _pickedRole = 'Top Order Bat';
 
   @override
   void dispose() {
@@ -1014,9 +1015,10 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_otp.text.trim() == _code && _code.isNotEmpty) {
       final String n = _name.text.trim();
       Voice.say('O T P verified. Welcome to Cric Prism, $n.');
+      SupabaseBoot.ensureInitialized();
       widget.onLoggedIn(Athlete(
           n, '+91 ${_mobile.text.trim()}', _email.text.trim().toLowerCase(),
-          'Right-Arm Fast-Medium'));
+          _pickedRole));
     } else {
       setState(() => _error = 'Wrong OTP. Please try again.');
       Voice.say('Wrong O T P. Please try again.');
@@ -1048,6 +1050,12 @@ class _LoginScreenState extends State<LoginScreen> {
             style: ts(10, color: Pal.cyan, ls: 1.6, w: FontWeight.w800)),
         const SizedBox(height: 12),
         Text('Athlete login', style: ts(13, color: Pal.dim)),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 6, runSpacing: 4, children: ['Top Order Bat', 'Spin Bowler', 'Pace Bowler', 'All-Rounder', 'Wicketkeeper'].map((r) => ChoiceChip(
+                    label: Text(r, style: const TextStyle(fontSize: 11)),
+                    selected: _pickedRole == r,
+                    onSelected: (_) => setState(() => _pickedRole = r),
+                  )).toList()),
       ],
     );
   }
@@ -1143,11 +1151,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(floatingActionButton: Row(mainAxisSize: MainAxisSize.min, children: [
-      FloatingActionButton.small(heroTag: "mc", backgroundColor: Colors.cyanAccent, onPressed: () => showModalBottomSheet(context: context, builder: (_) => const _MultiCamSheet()), child: const Icon(Icons.cast_connected, color: Colors.black)),
-      const SizedBox(width: 8),
-      FloatingActionButton.small(heroTag: "lg", backgroundColor: Colors.greenAccent, onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SupabaseLoginScreen(onAuthenticated: (n, e, g) => Navigator.pop(context)))), child: const Icon(Icons.person, color: Colors.black)),
-    ]), 
+    return Scaffold(
       resizeToAvoidBottomInset: true,
       body: Container(
         decoration: const BoxDecoration(
@@ -1204,6 +1208,8 @@ class _HudScreenState extends State<HudScreen>
   final MotionRadar _radar = MotionRadar();
   bool _detect = true;
   double _sens = 0.5;
+  bool _autoBowl = false;
+  Timer? _autoTimer;
   final ValueNotifier<String> _radarStatus = ValueNotifier<String>('NO CAMERA - SIM');
 
   late final AnimationController _traceCtl;
@@ -2792,7 +2798,19 @@ class _HudScreenState extends State<HudScreen>
                         Text(a.name, style: ts(17, w: FontWeight.w800)),
                         const SizedBox(height: 2),
                         Text(a.style, style: ts(10.5, color: Pal.dim)),
-                        Text('${a.mobile} · ${a.email}',
+                        Wrap(spacing: 4, runSpacing: 4, children: ['Top Order Bat', 'Spin Bowler', 'Pace Bowler', 'All-Rounder', 'Wicketkeeper'].map((r) => GestureDetector(
+                  onTap: () => setState(() => a.style = r),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: a.style == r ? Pal.cyan : Colors.white10,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(r, style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: a.style == r ? Colors.black : Colors.white70)),
+                  ),
+                )).toList()),
+                const SizedBox(height: 4),
+                Text('${a.mobile} · ${a.email}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ts(9, color: Pal.dim)),
