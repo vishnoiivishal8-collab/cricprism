@@ -1,17 +1,21 @@
 name: cricprism
 description: CricPrism - live cricket broadcast overlay, optical ball speed radar, AI DRS and coach.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: '>=3.4.0 <4.0.0'
 
 dependencies:
   flutter:
     sdk: flutter
   camera: ^0.11.0
-  supabase_flutter: ^2.8.0
   flutter_tts: ^4.2.0
+  supabase_flutter: ^2.8.0
+  image_picker: ^1.1.2
+  video_player: ^2.9.2
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/

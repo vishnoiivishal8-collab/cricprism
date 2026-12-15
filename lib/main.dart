@@ -1,5 +1,3 @@
-import 'login_screen.dart';
-import 'multi_cam_sync.dart';
 // CricPrism - live cricket broadcast overlay, optical ball-speed radar,
 // AI DRS and AI bowling coach. Single file. Packages: camera, flutter_tts.
 import 'dart:async';
@@ -212,8 +210,8 @@ class Athlete {
   final String name;
   final String mobile;
   final String email;
-  String style;
-  Athlete(this.name, this.mobile, this.email, this.style);
+  final String style;
+  const Athlete(this.name, this.mobile, this.email, this.style);
 }
 
 // ============================================================================
@@ -974,7 +972,6 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _otpSent = false;
   String _code = '';
   String _error = '';
-  String _pickedRole = 'Top Order Bat';
 
   @override
   void dispose() {
@@ -1015,10 +1012,9 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_otp.text.trim() == _code && _code.isNotEmpty) {
       final String n = _name.text.trim();
       Voice.say('O T P verified. Welcome to Cric Prism, $n.');
-      SupabaseBoot.ensureInitialized();
       widget.onLoggedIn(Athlete(
           n, '+91 ${_mobile.text.trim()}', _email.text.trim().toLowerCase(),
-          _pickedRole));
+          'Right-Arm Fast-Medium'));
     } else {
       setState(() => _error = 'Wrong OTP. Please try again.');
       Voice.say('Wrong O T P. Please try again.');
@@ -1050,12 +1046,6 @@ class _LoginScreenState extends State<LoginScreen> {
             style: ts(10, color: Pal.cyan, ls: 1.6, w: FontWeight.w800)),
         const SizedBox(height: 12),
         Text('Athlete login', style: ts(13, color: Pal.dim)),
-                  const SizedBox(height: 8),
-                  Wrap(spacing: 6, runSpacing: 4, children: ['Top Order Bat', 'Spin Bowler', 'Pace Bowler', 'All-Rounder', 'Wicketkeeper'].map((r) => ChoiceChip(
-                    label: Text(r, style: const TextStyle(fontSize: 11)),
-                    selected: _pickedRole == r,
-                    onSelected: (_) => setState(() => _pickedRole = r),
-                  )).toList()),
       ],
     );
   }
@@ -1208,8 +1198,6 @@ class _HudScreenState extends State<HudScreen>
   final MotionRadar _radar = MotionRadar();
   bool _detect = true;
   double _sens = 0.5;
-  bool _autoBowl = false;
-  Timer? _autoTimer;
   final ValueNotifier<String> _radarStatus = ValueNotifier<String>('NO CAMERA - SIM');
 
   late final AnimationController _traceCtl;
@@ -2798,19 +2786,7 @@ class _HudScreenState extends State<HudScreen>
                         Text(a.name, style: ts(17, w: FontWeight.w800)),
                         const SizedBox(height: 2),
                         Text(a.style, style: ts(10.5, color: Pal.dim)),
-                        Wrap(spacing: 4, runSpacing: 4, children: ['Top Order Bat', 'Spin Bowler', 'Pace Bowler', 'All-Rounder', 'Wicketkeeper'].map((r) => GestureDetector(
-                  onTap: () => setState(() => a.style = r),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: a.style == r ? Pal.cyan : Colors.white10,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(r, style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: a.style == r ? Colors.black : Colors.white70)),
-                  ),
-                )).toList()),
-                const SizedBox(height: 4),
-                Text('${a.mobile} · ${a.email}',
+                        Text('${a.mobile} · ${a.email}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ts(9, color: Pal.dim)),
@@ -4159,36 +4135,4 @@ class SpeedGraphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant SpeedGraphPainter oldDelegate) => true;
-}
-
-class _MultiCamSheet extends StatefulWidget { const _MultiCamSheet(); @override State<_MultiCamSheet> createState() => _MultiCamSheetState(); }
-class _MultiCamSheetState extends State<_MultiCamSheet> {
-  final _sync = MultiCamSync();
-  final _ip = TextEditingController(text: MultiCamSync.defaultHotspotIp);
-  final List<String> _logs = [];
-  @override void initState() {
-    super.initState();
-    _sync.statusStream.listen((_) { if (mounted) setState(() {}); });
-    _sync.events.listen((e) { if (mounted) setState(() => _logs.insert(0, "${e.camLabel} ${e.type.name.toUpperCase()}")); });
-  }
-  @override void dispose() { _sync.dispose(); _ip.dispose(); super.dispose(); }
-  @override Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(14), color: const Color(0xFF0A0E17),
-    child: Column(mainAxisSize: MainAxisSize.min, children: [
-      Text(_sync.statusMessage.isEmpty ? "Multi-Cam (Max 10)" : _sync.statusMessage, style: const TextStyle(color: Colors.cyanAccent)),
-      Row(children: [
-        ElevatedButton(onPressed: () => _sync.startHost(), child: const Text("HOST")),
-        const SizedBox(width: 8),
-        ElevatedButton(onPressed: () => _sync.join(_ip.text), child: const Text("JOIN")),
-        const SizedBox(width: 8),
-        ElevatedButton(onPressed: () => _sync.stop(), child: const Text("STOP")),
-      ]),
-      TextField(controller: _ip, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: "Host IP")),
-      Wrap(spacing: 8, children: [
-        ElevatedButton(onPressed: () => _sync.trigger(SyncEventType.release), child: const Text("RELEASE")),
-        ElevatedButton(onPressed: () => _sync.trigger(SyncEventType.impact), child: const Text("IMPACT")),
-      ]),
-      ..._logs.take(5).map((l) => Text(l, style: const TextStyle(color: Colors.white70, fontSize: 12))),
-    ]),
-  );
 }
