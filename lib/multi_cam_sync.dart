@@ -1,9 +1,28 @@
+// multi_cam_sync.dart
+// Local Wi-Fi / hotspot multi-camera sync for CricPrism.
+// Pure Dart: dart:io (+ dart:async / dart:convert from the core SDK). No packages.
+//
+// One phone is the HOST (CAM 1, starts the WebSocket server on port 8765, ideally
+// the phone running the Wi-Fi hotspot). Up to 9 other phones JOIN as CAM 2..CAM 10
+// (10 devices max including the host). Any device can fire a sync trigger
+// (release / impact / highlight); the host relays it to every other device.
+//
+// Usage:
+//   final sync = MultiCamSync();
+//   final addr = await sync.startHost(name: 'Bowler end');   // HOST  -> "192.168.43.1:8765"
+//   await sync.join('192.168.43.1', name: 'Side cam');       // JOIN  -> gets CAM 2..10
+//   sync.events.listen((e) => print('${e.camLabel} ${e.type.name} @ ${sync.localTimeMs(e)}'));
+//   sync.trigger(SyncEventType.release);
+//   await sync.stop();   // sync.dispose() when the screen is destroyed
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 enum SyncRole { host, join }
+
 enum SyncEventType { release, impact, highlight }
+
 enum SyncStatus { idle, hosting, connecting, connected, reconnecting, error }
 
 class CamInfo {
@@ -18,6 +37,9 @@ class CamInfo {
 class SyncEvent {
   final SyncEventType type;
   final int cam;
+
+  /// Time of the event on the HOST clock (epoch ms). Use [MultiCamSync.localTimeMs]
+  /// to convert it to this device's clock.
   final int ts;
   final int seq;
   final Map<String, dynamic> data;
@@ -71,10 +93,13 @@ class _Peer {
 class MultiCamSync {
   static const int port = 8765;
   static const int maxDevices = 10;
+
+  /// Typical Android hotspot gateway address (the host phone when it runs the hotspot).
   static const String defaultHotspotIp = '192.168.43.1';
 
   final StreamController<SyncEvent> _eventsCtl = StreamController<SyncEvent>.broadcast();
-  final StreamController<List<CamInfo>> _rosterCtl = StreamController<List<CamInfo>>.broadcast();
+  final StreamController<List<CamInfo>> _rosterCtl =
+      StreamController<List<CamInfo>>.broadcast();
   final StreamController<SyncStatus> _statusCtl = StreamController<SyncStatus>.broadcast();
 
   SyncRole? _role;
@@ -88,8 +113,11 @@ class MultiCamSync {
   int _limit = maxDevices;
   List<CamInfo> _roster = const <CamInfo>[];
 
+  // host side
   HttpServer? _server;
   final Map<int, _Peer> _peers = <int, _Peer>{};
+
+  // client side
   WebSocket? _socket;
   String? _hostIp;
   int? _wantCam;
@@ -110,15 +138,21 @@ class MultiCamSync {
   String get camLabel => _cam == 0 ? '-' : 'CAM $_cam';
   List<CamInfo> get devices => _roster;
   int get deviceCount => _roster.length;
+
   int get limit => _limit;
+
+  /// Estimated (host clock - local clock) in ms. 0 on the host.
   int get clockOffsetMs => _offsetMs;
 
   bool get isActive =>
       _role == SyncRole.host ? _server != null : (_socket != null && _status == SyncStatus.connected);
 
   int _nowMs() => DateTime.now().millisecondsSinceEpoch;
+
+  /// Converts a host-clock timestamp from an event to this device's clock.
   int localTimeMs(SyncEvent e) => e.ts - _offsetMs;
 
+  /// Private IPv4 addresses of this phone (hotspot / Wi-Fi), best candidates first.
   static Future<List<String>> localAddresses() async {
     final List<String> out = <String>[];
     try {
@@ -138,6 +172,9 @@ class MultiCamSync {
     return out;
   }
 
+  // ---------------------------------------------------------------- HOST
+
+  /// Starts the server (this device becomes CAM 1). Returns "ip:port" to show to the other phones.
   Future<String> startHost({String name = 'Host', int limit = maxDevices}) async {
     await stop();
     _limit = limit < 2 ? 2 : (limit > maxDevices ? maxDevices : limit);
@@ -281,6 +318,10 @@ class MultiCamSync {
     }
   }
 
+  // ---------------------------------------------------------------- JOIN
+
+  /// Joins a host as a camera. [preferredCam] (2..10) is honoured if that slot is free,
+  /// otherwise the host assigns the first free CAM number.
   Future<void> join(String hostIp, {String name = 'Cam', int? preferredCam}) async {
     await stop();
     _stopping = false;
@@ -394,6 +435,10 @@ class MultiCamSync {
     _send(_socket, <String, dynamic>{'type': 'ping', 't0': _nowMs()});
   }
 
+  // ------------------------------------------------------------- TRIGGERS
+
+  /// Fires a sync trigger from this device. Returns the event (also delivered to
+  /// this device's own [events] stream), or null if not connected.
   SyncEvent? trigger(SyncEventType type, {Map<String, dynamic>? data}) {
     if (!isActive) return null;
     final SyncEvent ev = SyncEvent(
@@ -412,6 +457,8 @@ class MultiCamSync {
     return ev;
   }
 
+  // ------------------------------------------------------------ LIFECYCLE
+
   Future<void> stop() async {
     _stopping = true;
     _fatal = false;
@@ -423,11 +470,17 @@ class MultiCamSync {
     _server = null;
     final List<_Peer> peers = _peers.values.toList();
     _peers.clear();
-    try { await s?.close(); } catch (_) {}
+    try {
+      await s?.close();
+    } catch (_) {}
     for (final _Peer p in peers) {
-      try { await p.ws.close(); } catch (_) {}
+      try {
+        await p.ws.close();
+      } catch (_) {}
     }
-    try { await srv?.close(force: true); } catch (_) {}
+    try {
+      await srv?.close(force: true);
+    } catch (_) {}
     _role = null;
     _cam = 0;
     _offsetMs = 0;
@@ -441,6 +494,8 @@ class MultiCamSync {
     await _rosterCtl.close();
     await _statusCtl.close();
   }
+
+  // -------------------------------------------------------------- HELPERS
 
   void _setStatus(SyncStatus s, String msg) {
     _status = s;
@@ -458,7 +513,9 @@ class MultiCamSync {
   }
 
   void _send(WebSocket? ws, Map<String, dynamic> m) {
-    try { ws?.add(jsonEncode(m)); } catch (_) {}
+    try {
+      ws?.add(jsonEncode(m));
+    } catch (_) {}
   }
 
   Map<String, dynamic>? _decode(dynamic data) {

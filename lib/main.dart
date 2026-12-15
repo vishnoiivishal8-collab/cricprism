@@ -1,12 +1,20 @@
 // CricPrism - live cricket broadcast overlay, optical ball-speed radar,
 // AI DRS and AI bowling coach. Single file. Packages: camera, flutter_tts.
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:math';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:image_picker/image_picker.dart' show ImagePicker, ImageSource, XFile;
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show AuthException, AuthResponse, GoTrueClient, Session, Supabase, SupabaseClient, User, UserAttributes;
+import 'package:video_player/video_player.dart' show VideoPlayer, VideoPlayerController;
+
+import 'login_screen.dart' show SupabaseBoot;
+import 'multi_cam_sync.dart';
 
 List<CameraDescription> gCameras = <CameraDescription>[];
 
@@ -206,12 +214,134 @@ extension LineCorridorX on LineCorridor {
 
 enum Light { green, amber, red }
 
+const List<String> kRoles = <String>[
+  'Top Order Bat',
+  'Spin Bowler',
+  'Pace Bowler',
+  'All-Rounder',
+  'Wicketkeeper',
+];
+
 class Athlete {
-  final String name;
-  final String mobile;
-  final String email;
-  final String style;
-  const Athlete(this.name, this.mobile, this.email, this.style);
+  String name;
+  String email;
+  String role;
+  int age;
+  String? photoPath;
+  bool isPro;
+  final bool isGuest;
+  Athlete({
+    required this.name,
+    required this.email,
+    this.role = 'Pace Bowler',
+    this.age = 18,
+    this.photoPath,
+    this.isPro = false,
+    this.isGuest = false,
+  });
+  String get style => role;
+}
+
+String nameFromEmail(String e) {
+  final String raw = e.split('@').first;
+  if (raw.isEmpty) return 'Player';
+  return raw[0].toUpperCase() + raw.substring(1);
+}
+
+/// Builds an [Athlete] from a Supabase user (profile stored in user metadata).
+Athlete athleteFromUser(User u, {String? name, String? role, int? age, String? photo}) {
+  final Map<String, dynamic> m = u.userMetadata ?? <String, dynamic>{};
+  final String email = u.email ?? '';
+  final dynamic mn = m['name'];
+  final String nm = (mn is String && mn.trim().isNotEmpty)
+      ? mn.trim()
+      : ((name != null && name.trim().isNotEmpty) ? name.trim() : nameFromEmail(email));
+  final dynamic mr = m['role'];
+  final String rl = (mr is String && kRoles.contains(mr))
+      ? mr
+      : ((role != null && kRoles.contains(role)) ? role : kRoles[2]);
+  final dynamic ma = m['age'];
+  final int ag = ma is int ? ma : (age ?? 18);
+  final dynamic mp = m['photo_path'];
+  String? ph = photo;
+  if (mp is String && mp.isNotEmpty && File(mp).existsSync()) ph = mp;
+  return Athlete(
+    name: nm,
+    email: email,
+    role: rl,
+    age: clampI(ag, 5, 90),
+    photoPath: ph,
+    isPro: m['is_pro'] == true,
+  );
+}
+
+Future<void> saveProfile(Athlete a) async {
+  if (a.isGuest) return;
+  final SupabaseClient? c = SupabaseBoot.client;
+  if (c == null) return;
+  try {
+    await c.auth.updateUser(UserAttributes(data: <String, dynamic>{
+      'name': a.name,
+      'role': a.role,
+      'age': a.age,
+      'photo_path': a.photoPath,
+      'is_pro': a.isPro,
+    }));
+  } catch (_) {}
+}
+
+Future<String?> pickPhotoPath() async {
+  try {
+    final XFile? f = await ImagePicker()
+        .pickImage(source: ImageSource.gallery, maxWidth: 600, imageQuality: 85);
+    return f?.path;
+  } catch (_) {
+    return null;
+  }
+}
+
+Widget profileAvatar(String name, String? path, double r) {
+  ImageProvider? img;
+  if (path != null && path.isNotEmpty) {
+    final File f = File(path);
+    if (f.existsSync()) img = FileImage(f);
+  }
+  final String initials =
+      name.split(' ').where((String s) => s.isNotEmpty).map((String s) => s[0]).take(2).join();
+  return CircleAvatar(
+    radius: r,
+    backgroundColor: tint(Pal.cyan, 0.2),
+    backgroundImage: img,
+    child: img == null
+        ? Text(initials.toUpperCase(), style: ts(r * 0.7, color: Pal.cyan, w: FontWeight.w900))
+        : null,
+  );
+}
+
+Widget roleDropdown(String value, ValueChanged<String> onChanged) {
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    decoration: BoxDecoration(
+      color: tint(Colors.white, 0.06),
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(color: tint(Colors.white, 0.3)),
+    ),
+    child: DropdownButtonHideUnderline(
+      child: DropdownButton<String>(
+        value: value,
+        isExpanded: true,
+        dropdownColor: const Color(0xFF101B2C),
+        style: ts(12),
+        items: kRoles
+            .map((String r) =>
+                DropdownMenuItem<String>(value: r, child: Text(r, style: ts(12))))
+            .toList(),
+        onChanged: (String? v) {
+          if (v != null) onChanged(v);
+        },
+      ),
+    ),
+  );
 }
 
 // ============================================================================
@@ -903,6 +1033,8 @@ class Batter {
   int fours = 0;
   int sixes = 0;
   bool out = false;
+  bool fifty = false;
+  bool hundred = false;
   Batter(this.name);
   double get sr => balls == 0 ? 0.0 : runs * 100.0 / balls;
 }
@@ -912,6 +1044,7 @@ class Bowler {
   int legalBalls = 0;
   int runs = 0;
   int wickets = 0;
+  bool fiveW = false;
   Bowler(this.name);
   String get overs => '${legalBalls ~/ 6}.${legalBalls % 6}';
   double get eco => legalBalls == 0 ? 0.0 : runs * 6.0 / legalBalls;
@@ -935,10 +1068,46 @@ class CricPrismApp extends StatefulWidget {
 
 class _CricPrismAppState extends State<CricPrismApp> {
   Athlete? _athlete;
+  bool _splashDone = false;
+  bool _bootDone = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _boot();
+  }
+
+  Future<void> _boot() async {
+    try {
+      await SupabaseBoot.ensureInitialized().timeout(const Duration(seconds: 6));
+      final Session? s = SupabaseBoot.client?.auth.currentSession;
+      if (s != null) _athlete = athleteFromUser(s.user);
+    } catch (_) {}
+    if (mounted) setState(() => _bootDone = true);
+  }
+
+  Future<void> _logout() async {
+    try {
+      await SupabaseBoot.client?.auth.signOut();
+    } catch (_) {}
+    if (mounted) setState(() => _athlete = null);
+  }
 
   @override
   Widget build(BuildContext context) {
     final Athlete? a = _athlete;
+    Widget home;
+    if (!_splashDone) {
+      home = SplashIntroScreen(onDone: () {
+        if (mounted) setState(() => _splashDone = true);
+      });
+    } else if (!_bootDone) {
+      home = const Scaffold(body: Center(child: CircularProgressIndicator()));
+    } else if (a == null) {
+      home = LoginScreen(onLoggedIn: (Athlete x) => setState(() => _athlete = x));
+    } else {
+      home = HudScreen(athlete: a, onLogout: _logout);
+    }
     return MaterialApp(
       title: 'CricPrism',
       debugShowCheckedModeBanner: false,
@@ -949,9 +1118,7 @@ class _CricPrismAppState extends State<CricPrismApp> {
         colorScheme:
             ColorScheme.fromSeed(seedColor: Pal.cyan, brightness: Brightness.dark),
       ),
-      home: a == null
-          ? LoginScreen(onLoggedIn: (Athlete x) => setState(() => _athlete = x))
-          : HudScreen(athlete: a, onLogout: () => setState(() => _athlete = null)),
+      home: home,
     );
   }
 }
@@ -965,70 +1132,129 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController _name = TextEditingController();
-  final TextEditingController _mobile = TextEditingController();
   final TextEditingController _email = TextEditingController();
-  final TextEditingController _otp = TextEditingController();
-  final Random _rnd = Random();
-  bool _otpSent = false;
-  String _code = '';
+  final TextEditingController _password = TextEditingController();
+  final TextEditingController _age = TextEditingController(text: '18');
+  String _role = kRoles[2];
+  String? _photo;
+  bool _signUp = false;
+  bool _busy = false;
+  bool _hidePw = true;
   String _error = '';
+  String _info = '';
 
   @override
   void dispose() {
     _name.dispose();
-    _mobile.dispose();
     _email.dispose();
-    _otp.dispose();
+    _password.dispose();
+    _age.dispose();
     super.dispose();
   }
 
-  void _sendOtp() {
+  int get _ageValue => clampI(int.tryParse(_age.text.trim()) ?? 18, 5, 90);
+
+  Future<void> _pickPhoto() async {
+    final String? p = await pickPhotoPath();
+    if (p != null && mounted) setState(() => _photo = p);
+  }
+
+  void _guest() {
     final String n = _name.text.trim();
-    final String m = _mobile.text.trim();
-    final String e = _email.text.trim().toLowerCase();
-    if (n.length < 2) {
-      setState(() => _error = 'Enter your player name.');
+    widget.onLoggedIn(Athlete(
+      name: n.isEmpty ? 'Guest' : n,
+      email: 'guest@local',
+      role: _role,
+      age: _ageValue,
+      photoPath: _photo,
+      isGuest: true,
+    ));
+  }
+
+  Future<void> _submit() async {
+    final String email = _email.text.trim().toLowerCase();
+    final String pw = _password.text;
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      setState(() {
+        _error = 'Enter a valid email address.';
+        _info = '';
+      });
       return;
     }
-    if (!RegExp(r'^[6-9][0-9]{9}$').hasMatch(m)) {
-      setState(() => _error = 'Enter a valid 10-digit Indian mobile number (starts with 6-9).');
+    if (pw.length < 6) {
+      setState(() {
+        _error = 'Password must be at least 6 characters.';
+        _info = '';
+      });
       return;
     }
-    if (!RegExp(r'^[a-z0-9._%+\-]+@gmail\.com$').hasMatch(e)) {
-      setState(() => _error = 'Enter a valid Gmail ID (name@gmail.com).');
+    if (!SupabaseBoot.isConfigured) {
+      setState(() {
+        _error =
+            'Set SUPABASE_URL and SUPABASE_ANON_KEY in lib/login_screen.dart, or tap Continue as Guest.';
+        _info = '';
+      });
       return;
     }
-    final String code = (1000 + _rnd.nextInt(9000)).toString();
     setState(() {
-      _code = code;
-      _otpSent = true;
+      _busy = true;
       _error = '';
-      _otp.clear();
+      _info = '';
     });
-    Voice.say('Namaste $n. Your Cric Prism O T P is ${code.split('').join(', ')}.');
-  }
-
-  void _verify() {
-    if (_otp.text.trim() == _code && _code.isNotEmpty) {
-      final String n = _name.text.trim();
-      Voice.say('O T P verified. Welcome to Cric Prism, $n.');
-      widget.onLoggedIn(Athlete(
-          n, '+91 ${_mobile.text.trim()}', _email.text.trim().toLowerCase(),
-          'Right-Arm Fast-Medium'));
-    } else {
-      setState(() => _error = 'Wrong OTP. Please try again.');
-      Voice.say('Wrong O T P. Please try again.');
+    try {
+      await SupabaseBoot.ensureInitialized();
+      final GoTrueClient auth = Supabase.instance.client.auth;
+      final String typed = _name.text.trim();
+      if (_signUp) {
+        final AuthResponse r = await auth.signUp(
+          email: email,
+          password: pw,
+          data: <String, dynamic>{
+            'name': typed.isEmpty ? nameFromEmail(email) : typed,
+            'role': _role,
+            'age': _ageValue,
+            'photo_path': _photo,
+            'is_pro': false,
+          },
+        );
+        final User? u = r.user;
+        if (r.session != null && u != null) {
+          if (mounted) {
+            widget.onLoggedIn(athleteFromUser(u,
+                name: typed, role: _role, age: _ageValue, photo: _photo));
+          }
+        } else if (mounted) {
+          setState(() => _info = 'Account created. Check your email to confirm, then Sign In.');
+        }
+      } else {
+        final AuthResponse r = await auth.signInWithPassword(email: email, password: pw);
+        final User? u = r.user;
+        if (u != null) {
+          if (mounted) {
+            widget.onLoggedIn(athleteFromUser(u,
+                name: typed, role: _role, age: _ageValue, photo: _photo));
+          }
+        } else if (mounted) {
+          setState(() => _error = 'Sign in failed. Please try again.');
+        }
+      }
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Network error. Check your internet connection.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
-  InputDecoration _deco(String label, IconData icon, {String? prefix}) {
+  InputDecoration _deco(String label, IconData icon, {Widget? suffix}) {
     return InputDecoration(
       labelText: label,
-      prefixText: prefix,
-      prefixIcon: Icon(icon, color: Pal.cyan, size: 20),
       isDense: true,
       filled: true,
       fillColor: tint(Colors.white, 0.06),
+      prefixIcon: Icon(icon, color: Pal.cyan, size: 20),
+      suffixIcon: suffix,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
     );
   }
@@ -1050,6 +1276,33 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  Widget _tab(String label, bool sel) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: _busy
+            ? null
+            : () => setState(() {
+                  _signUp = label == 'SIGN UP';
+                  _error = '';
+                  _info = '';
+                }),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: sel ? Pal.cyan : Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: tint(Pal.cyan, 0.5)),
+          ),
+          child: Center(
+            child: Text(label,
+                style: ts(11, color: sel ? Colors.black : Pal.ink, w: FontWeight.w800, ls: 1)),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _form() {
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1058,81 +1311,101 @@ class _LoginScreenState extends State<LoginScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (!_otpSent) ...<Widget>[
-            TextField(
-              controller: _name,
-              textCapitalization: TextCapitalization.words,
-              decoration: _deco('Player name', Icons.person),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _mobile,
-              keyboardType: TextInputType.phone,
-              inputFormatters: <TextInputFormatter>[
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(10),
-              ],
-              decoration: _deco('Mobile number', Icons.phone_android, prefix: '+91 '),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _email,
-              keyboardType: TextInputType.emailAddress,
-              decoration: _deco('Gmail ID', Icons.mail),
-            ),
-          ] else ...<Widget>[
-            Text('Enter the 4-digit OTP', style: ts(14, w: FontWeight.w800)),
-            const SizedBox(height: 4),
-            Text('Sent to +91 ${_mobile.text.trim()} (voice readout on this device)',
-                style: ts(10.5, color: Pal.dim)),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              decoration: BoxDecoration(
-                color: tint(Pal.amber, 0.15),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: tint(Pal.amber, 0.7)),
-              ),
-              child: Center(
-                child: Text('DEMO OTP: $_code',
-                    style: ts(15, color: Pal.amber, w: FontWeight.w900, ls: 3)),
+          Row(children: <Widget>[
+            _tab('SIGN IN', !_signUp),
+            const SizedBox(width: 8),
+            _tab('SIGN UP', _signUp),
+          ]),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _name,
+            textCapitalization: TextCapitalization.words,
+            decoration: _deco('Player name', Icons.person),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _email,
+            keyboardType: TextInputType.emailAddress,
+            decoration: _deco('Email', Icons.mail),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _password,
+            obscureText: _hidePw,
+            onSubmitted: (String _) => _busy ? null : _submit(),
+            decoration: _deco(
+              'Password',
+              Icons.lock,
+              suffix: IconButton(
+                icon: Icon(_hidePw ? Icons.visibility : Icons.visibility_off, size: 20),
+                onPressed: () => setState(() => _hidePw = !_hidePw),
               ),
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _otp,
-              keyboardType: TextInputType.number,
-              textAlign: TextAlign.center,
-              maxLength: 4,
-              inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly],
-              style: ts(24, w: FontWeight.w900, ls: 10),
-              decoration: _deco('4-digit OTP', Icons.lock).copyWith(counterText: ''),
-            ),
-          ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              Expanded(
+                flex: 3,
+                child: roleDropdown(_role, (String v) => setState(() => _role = v)),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 72,
+                child: TextField(
+                  controller: _age,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: <TextInputFormatter>[
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(2),
+                  ],
+                  decoration: InputDecoration(
+                    labelText: 'Age',
+                    isDense: true,
+                    filled: true,
+                    fillColor: tint(Colors.white, 0.06),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: _pickPhoto,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    profileAvatar(_name.text.isEmpty ? 'P' : _name.text, _photo, 20),
+                    const Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: Icon(Icons.add_a_photo, size: 14, color: Pal.amber),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
           if (_error.isNotEmpty) ...<Widget>[
             const SizedBox(height: 8),
             Text(_error, style: ts(11, color: Pal.red)),
           ],
+          if (_info.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(_info, style: ts(11, color: Pal.green)),
+          ],
           const SizedBox(height: 12),
-          Row(
-            children: <Widget>[
-              if (_otpSent)
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _sendOtp,
-                    child: const Text('RESEND'),
-                  ),
-                ),
-              if (_otpSent) const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: FilledButton(
-                  onPressed: _otpSent ? _verify : _sendOtp,
-                  child: Text(_otpSent ? 'VERIFY & ENTER' : 'SEND OTP',
-                      style: ts(13, color: Colors.black, w: FontWeight.w900, ls: 1)),
-                ),
-              ),
-            ],
+          FilledButton(
+            onPressed: _busy ? null : _submit,
+            child: _busy
+                ? const SizedBox(
+                    width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : Text(_signUp ? 'CREATE ACCOUNT' : 'SIGN IN',
+                    style: ts(13, color: Colors.black, w: FontWeight.w900, ls: 1)),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            onPressed: _busy ? null : _guest,
+            child: const Text('CONTINUE AS GUEST'),
           ),
         ],
       ),
@@ -1249,6 +1522,20 @@ class _HudScreenState extends State<HudScreen>
   bool _simAuto = false;
   Timer? _simTimer;
 
+  // Practice auto-bowl, DRS quota, video analysis, multi-cam, milestones
+  bool _autoBowl = false;
+  Timer? _autoBowlTimer;
+  int _drsUsed = 0;
+  static const int _drsFree = 3;
+  bool _autoDrsAfterFlight = false;
+  bool _remoteFlight = false;
+  final MultiCamSync _sync = MultiCamSync();
+  StreamSubscription<SyncEvent>? _syncSub;
+  final List<Milestone> _milestones = <Milestone>[];
+  bool _cardOpen = false;
+  final TextEditingController _pcName = TextEditingController();
+  final TextEditingController _pcAge = TextEditingController();
+
   String _celebText = '';
   String _celebSub = '';
   Color _celebColor = Pal.green;
@@ -1263,6 +1550,8 @@ class _HudScreenState extends State<HudScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _bowlNames = <String>[widget.athlete.name, 'S. Khan', 'O. Brooks', 'L. Dunn'];
+    _batNames[0] = widget.athlete.name;
+    _syncSub = _sync.events.listen(_onSyncEvent);
     _traceCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2000))
       ..addStatusListener(_onTraceStatus);
     _pulseCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600))
@@ -1278,6 +1567,11 @@ class _HudScreenState extends State<HudScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _simTimer?.cancel();
+    _autoBowlTimer?.cancel();
+    _syncSub?.cancel();
+    unawaited(_sync.dispose());
+    _pcName.dispose();
+    _pcAge.dispose();
     _traceCtl.dispose();
     _pulseCtl.dispose();
     _celebCtl.dispose();
@@ -1436,6 +1730,7 @@ class _HudScreenState extends State<HudScreen>
     _teamWkts = 0;
     _legalBalls = 0;
     _bowlerIdx = 0;
+    _drsUsed = 0;
     _over.clear();
     _overDone = false;
   }
@@ -1494,6 +1789,10 @@ class _HudScreenState extends State<HudScreen>
       striker.out = true;
       _teamWkts += 1;
       bowler.wickets += 1;
+      if (bowler.wickets >= 5 && !bowler.fiveW) {
+        bowler.fiveW = true;
+        _queueMilestone('5W', bow: bowler);
+      }
       _over.add(const BallDot('W', Pal.red));
       d.outcome = 'W';
       final String kind = d.wicketKind.isEmpty ? 'CAUGHT' : d.wicketKind;
@@ -1514,6 +1813,14 @@ class _HudScreenState extends State<HudScreen>
       }
     } else {
       striker.runs += o.runs;
+      if (striker.runs >= 100 && !striker.hundred) {
+        striker.hundred = true;
+        striker.fifty = true;
+        _queueMilestone('100*', bat: striker);
+      } else if (striker.runs >= 50 && !striker.fifty) {
+        striker.fifty = true;
+        _queueMilestone('50*', bat: striker);
+      }
       bowler.runs += o.runs;
       _teamRuns += o.runs;
       _over.add(_dotFor(o.runs));
@@ -1596,7 +1903,7 @@ class _HudScreenState extends State<HudScreen>
     if (_inFlight != null) _finalizeFlight();
   }
 
-  void _launch({double? speed, BallOutcome? outcome}) {
+  void _launch({double? speed, BallOutcome? outcome, bool fromRemote = false}) {
     if (_drsOpen) return;
     _finishFlight();
     final Delivery? a = _awaiting;
@@ -1617,7 +1924,11 @@ class _HudScreenState extends State<HudScreen>
       outcome: match ? outcome : null,
     );
     _inFlight = d;
+    _remoteFlight = fromRemote;
     _inFlightOutcome = match ? outcome : null;
+    if (!fromRemote && _sync.isActive) {
+      _sync.trigger(SyncEventType.release, data: <String, dynamic>{'speed': d.speed});
+    }
     setState(() {
       _cur = d;
       _path = TrajectoryPath.build(d);
@@ -1654,6 +1965,13 @@ class _HudScreenState extends State<HudScreen>
     }
     if (mounted) setState(() {});
     Voice.say(sp.toString());
+    if (!_remoteFlight && _sync.isActive) _sync.trigger(SyncEventType.impact);
+    if (_autoDrsAfterFlight) {
+      _autoDrsAfterFlight = false;
+      Future<void>.delayed(const Duration(milliseconds: 600), () {
+        if (mounted) _openDrs();
+      });
+    }
   }
 
   void _score(BallOutcome o) {
@@ -1703,6 +2021,11 @@ class _HudScreenState extends State<HudScreen>
   void _setMode(AppMode m) {
     if (m == _mode) return;
     _finishFlight();
+    if (m == AppMode.match) {
+      _autoBowlTimer?.cancel();
+      _autoBowlTimer = null;
+      _autoBowl = false;
+    }
     setState(() => _mode = m);
     Voice.say(m == AppMode.match ? 'Match mode.' : 'Practice mode.');
   }
@@ -1715,14 +2038,20 @@ class _HudScreenState extends State<HudScreen>
       _toast('Bowl a delivery first, then request a DRS review.');
       return;
     }
+    if (!_pro && _drsUsed >= _drsFree) {
+      _toast('Free tier: 3 DRS reviews per match used. Switch to PRO for unlimited.');
+      return;
+    }
+    _drsUsed += 1;
     _drsOpen = true;
     final DrsResult res = DrsEngine.evaluate(d);
     await showDialog<void>(
       context: context,
       barrierColor: Colors.black87,
-      builder: (BuildContext ctx) => DrsDialog(delivery: d, result: res),
+      builder: (BuildContext ctx) => DrsDialog(delivery: d, result: res, pro: _pro),
     );
     _drsOpen = false;
+    if (mounted) setState(() {});
   }
 
   void _openAnalytics() {
@@ -1962,6 +2291,303 @@ class _HudScreenState extends State<HudScreen>
   //  Build
   // --------------------------------------------------------------------------
 
+  // --------------------------------------------------------------------------
+  //  Tier, auto-bowl, multi-cam, video analysis, milestones, profile
+  // --------------------------------------------------------------------------
+
+  bool get _pro => widget.athlete.isPro;
+
+  void _setAutoBowl(bool v) {
+    _autoBowlTimer?.cancel();
+    _autoBowlTimer = null;
+    if (v) {
+      _autoBowlTimer = Timer.periodic(const Duration(seconds: 4), (Timer t) {
+        if (!mounted || _drsOpen || _inFlight != null || _mode != AppMode.practice) return;
+        _launch();
+      });
+    }
+    setState(() => _autoBowl = v);
+    Voice.say(v ? 'Auto bowl on.' : 'Auto bowl off.');
+  }
+
+  void _onSyncEvent(SyncEvent e) {
+    if (!mounted || e.cam == _sync.camNumber) return;
+    switch (e.type) {
+      case SyncEventType.release:
+        _toast('${e.camLabel}: RELEASE');
+        if (_inFlight == null && !_drsOpen) {
+          final dynamic sp = e.data['speed'];
+          _launch(speed: sp is num ? sp.toDouble() : null, fromRemote: true);
+        }
+        break;
+      case SyncEventType.impact:
+        _toast('${e.camLabel}: IMPACT');
+        break;
+      case SyncEventType.highlight:
+        _toast('${e.camLabel}: HIGHLIGHT');
+        if (_inFlight == null && !_drsOpen) _replay();
+        break;
+    }
+  }
+
+  void _syncAction(SyncEventType t) {
+    switch (t) {
+      case SyncEventType.release:
+        if (_inFlight == null) _launch();
+        break;
+      case SyncEventType.impact:
+        _sync.trigger(SyncEventType.impact);
+        break;
+      case SyncEventType.highlight:
+        _sync.trigger(SyncEventType.highlight);
+        if (_inFlight == null) _replay();
+        break;
+    }
+  }
+
+  Future<void> _openMultiCam() async {
+    if (_drsOpen) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: const Color(0xF2060D18),
+      constraints: const BoxConstraints(maxWidth: 760),
+      builder: (BuildContext ctx) => _MultiCamSheet(
+        sync: _sync,
+        isPro: _pro,
+        defaultName: widget.athlete.name,
+        onAction: _syncAction,
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openVideoAnalysis() async {
+    if (_drsOpen) return;
+    try {
+      final XFile? f = await ImagePicker().pickVideo(source: ImageSource.gallery);
+      if (f == null || !mounted) return;
+      final double? v = await Navigator.of(context).push<double>(
+        MaterialPageRoute<double>(
+          builder: (BuildContext c) => VideoAnalysisScreen(path: f.path, pitchM: _pitchM),
+        ),
+      );
+      if (v != null && mounted) {
+        _autoDrsAfterFlight = true;
+        _launch(speed: clampD(v, 20, 175));
+      }
+    } catch (_) {
+      _toast('Could not open the gallery / video.');
+    }
+  }
+
+  void _queueMilestone(String badge, {Batter? bat, Bowler? bow}) {
+    if (!_pro) return;
+    final Athlete a = widget.athlete;
+    final bool mine = (bat != null && identical(bat, _batters[0])) ||
+        (bow != null && identical(bow, _bowlers[0]));
+    final String top = _topSpeed == 0 ? '--' : '${_topSpeed.toStringAsFixed(1)} km/h';
+    Milestone m;
+    if (bat != null) {
+      m = Milestone(
+        badge: badge,
+        name: bat.name,
+        age: mine ? '${a.age}' : '--',
+        role: mine ? a.role : 'Batter',
+        photoPath: mine ? a.photoPath : null,
+        line1: '${bat.runs} (${bat.balls})',
+        line2: 'SR ${bat.sr.toStringAsFixed(1)}  ·  4s ${bat.fours}  ·  6s ${bat.sixes}',
+        topSpeed: top,
+      );
+    } else {
+      final Bowler b = bow!;
+      m = Milestone(
+        badge: badge,
+        name: b.name,
+        age: mine ? '${a.age}' : '--',
+        role: mine ? a.role : 'Bowler',
+        photoPath: mine ? a.photoPath : null,
+        line1: '${b.wickets}/${b.runs} (${b.overs} ov)',
+        line2: 'ECO ${b.eco.toStringAsFixed(2)}',
+        topSpeed: top,
+      );
+    }
+    _milestones.add(m);
+    Future<void>.delayed(const Duration(milliseconds: 2400), () {
+      if (mounted && !_drsOpen) _showNextMilestone();
+    });
+  }
+
+  Future<void> _showNextMilestone() async {
+    if (_cardOpen || _milestones.isEmpty || !mounted) return;
+    _cardOpen = true;
+    final Milestone m = _milestones.removeAt(0);
+    Voice.say('Milestone! ${m.name}, ${m.badge}.');
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (BuildContext ctx) => MilestoneCard(m: m),
+    );
+    _cardOpen = false;
+    if (_milestones.isNotEmpty && mounted) _showNextMilestone();
+  }
+
+  Future<void> _editProfile() async {
+    final Athlete a = widget.athlete;
+    _pcName.text = a.name;
+    _pcAge.text = '${a.age}';
+    String role = a.role;
+    String? photo = a.photoPath;
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx2, StateSetter ss) {
+            return Dialog(
+              backgroundColor: const Color(0xF2060D18),
+              insetPadding: const EdgeInsets.all(10),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460, maxHeight: 340),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text('EDIT PROFILE',
+                          style: ts(13, color: Pal.cyan, w: FontWeight.w900, ls: 1.4)),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: <Widget>[
+                          GestureDetector(
+                            onTap: () async {
+                              final String? p = await pickPhotoPath();
+                              if (p != null) ss(() => photo = p);
+                            },
+                            child: profileAvatar(_pcName.text, photo, 30),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: _pcName,
+                              style: ts(13),
+                              decoration: InputDecoration(
+                                labelText: 'Player name',
+                                isDense: true,
+                                border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            flex: 3,
+                            child: roleDropdown(role, (String v) => ss(() => role = v)),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 76,
+                            child: TextField(
+                              controller: _pcAge,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: <TextInputFormatter>[
+                                FilteringTextInputFormatter.digitsOnly,
+                                LengthLimitingTextInputFormatter(2),
+                              ],
+                              style: ts(13),
+                              decoration: InputDecoration(
+                                labelText: 'Age',
+                                isDense: true,
+                                border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: <Widget>[
+                          TextButton(
+                            onPressed: () => Navigator.of(ctx2).pop(),
+                            child: const Text('CANCEL'),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: () {
+                              final String n = _pcName.text.trim();
+                              setState(() {
+                                if (n.isNotEmpty) {
+                                  a.name = n;
+                                  _batNames[0] = n;
+                                  _bowlNames[0] = n;
+                                  if (_batters.isNotEmpty) _batters[0].name = n;
+                                  if (_bowlers.isNotEmpty) _bowlers[0].name = n;
+                                }
+                                a.role = role;
+                                a.age = clampI(int.tryParse(_pcAge.text.trim()) ?? a.age, 5, 90);
+                                a.photoPath = photo;
+                              });
+                              saveProfile(a);
+                              Navigator.of(ctx2).pop();
+                            },
+                            child: Text('SAVE',
+                                style: ts(12, color: Colors.black, w: FontWeight.w900)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _dockBtn(IconData icon, String label, Color color, VoidCallback onTap) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 20, color: color),
+            const SizedBox(height: 2),
+            Text(label, style: ts(8, color: color, w: FontWeight.w900, ls: 0.8)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Permanent quick-action dock (always visible on the HUD after login).
+  Widget _buildDock() {
+    final int left = max(0, _drsFree - _drsUsed);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      decoration: panelDeco(radius: 16, border: tint(Pal.amber, 0.6)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _dockBtn(Icons.hub, _pro ? '10-CAM' : '2-CAM', Pal.cyan, _openMultiCam),
+          _dockBtn(Icons.video_library, 'VIDEO', Pal.amber, _openVideoAnalysis),
+          _dockBtn(Icons.gavel, _pro ? 'DRS' : 'DRS $left/$_drsFree', Pal.green, _openDrs),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -2026,7 +2652,15 @@ class _HudScreenState extends State<HudScreen>
                   bottom: 0,
                   child: _mode == AppMode.match
                       ? _buildScoreboard()
-                      : Center(child: _buildCoachBanner()),
+                      : Padding(
+                          padding: const EdgeInsets.only(left: 150),
+                          child: Center(child: _buildCoachBanner()),
+                        ),
+                ),
+                Positioned(
+                  left: 0,
+                  bottom: _mode == AppMode.match ? 92 : 8,
+                  child: _buildDock(),
                 ),
                 Positioned.fill(child: _buildCelebration()),
               ],
@@ -2414,10 +3048,15 @@ class _HudScreenState extends State<HudScreen>
             ] else ...<Widget>[
               Row(children: <Widget>[
                 _qBtn('BOWL', Pal.cyan, () => _launch()),
-                _qBtn('REPLAY', Pal.purple, _replay, small: true),
+                _qBtn(_autoBowl ? 'AUTO: ON' : 'AUTO: OFF', _autoBowl ? Pal.green : Pal.dim,
+                    () => _setAutoBowl(!_autoBowl),
+                    small: true),
               ]),
               Row(children: <Widget>[
+                _qBtn('REPLAY', Pal.purple, _replay, small: true),
                 _qBtn('DRS', Pal.amber, _openDrs),
+              ]),
+              Row(children: <Widget>[
                 _qBtn('STATS', Pal.green, _openAnalytics, small: true),
               ]),
             ],
@@ -2656,7 +3295,7 @@ class _HudScreenState extends State<HudScreen>
                 ? 'Bowl at the camera or tap BOWL - the coach scores every ball on speed, line and length.'
                 : 'Analysing delivery...');
         return Container(
-          constraints: const BoxConstraints(maxWidth: 620),
+          constraints: const BoxConstraints(maxWidth: 520),
           padding: const EdgeInsets.all(10),
           decoration: panelDeco(radius: 16, border: tint(col, 0.7)),
           child: Row(
@@ -2758,25 +3397,37 @@ class _HudScreenState extends State<HudScreen>
 
   Widget _buildDrawer() {
     final Athlete a = widget.athlete;
-    final String initials =
-        a.name.split(' ').map((String s) => s.isEmpty ? '' : s[0]).take(2).join();
     final String avg = _count == 0 ? '--' : (_scoreSum / _count).toStringAsFixed(0);
     return Drawer(
       width: 340,
       backgroundColor: const Color(0xF2070E19),
       child: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  CircleAvatar(
-                    radius: 24,
-                    backgroundColor: tint(Pal.cyan, 0.2),
-                    child: Text(initials,
-                        style: ts(17, color: Pal.cyan, w: FontWeight.w900)),
+                  GestureDetector(
+                    onTap: () async {
+                      final String? p = await pickPhotoPath();
+                      if (p != null && mounted) {
+                        setState(() => a.photoPath = p);
+                        saveProfile(a);
+                      }
+                    },
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: <Widget>[
+                        profileAvatar(a.name, a.photoPath, 26),
+                        const Positioned(
+                          right: -2,
+                          bottom: -2,
+                          child: Icon(Icons.add_a_photo, size: 14, color: Pal.amber),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -2785,8 +3436,9 @@ class _HudScreenState extends State<HudScreen>
                       children: <Widget>[
                         Text(a.name, style: ts(17, w: FontWeight.w800)),
                         const SizedBox(height: 2),
-                        Text(a.style, style: ts(10.5, color: Pal.dim)),
-                        Text('${a.mobile} · ${a.email}',
+                        Text('${a.role} · Age ${a.age}',
+                            style: ts(10.5, color: Pal.cyan, w: FontWeight.w700)),
+                        Text(a.email,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ts(9, color: Pal.dim)),
@@ -2799,7 +3451,66 @@ class _HudScreenState extends State<HudScreen>
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _editProfile,
+                      icon: const Icon(Icons.edit, size: 14),
+                      label: Text('EDIT PROFILE', style: ts(10, w: FontWeight.w800)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: widget.onLogout,
+                    child: Text(a.isGuest ? 'EXIT' : 'LOG OUT',
+                        style: ts(10, color: Pal.red, w: FontWeight.w800)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: panelDeco(
+                    radius: 12, border: a.isPro ? tint(Pal.amber, 0.9) : null),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.workspace_premium,
+                        color: a.isPro ? Pal.amber : Pal.dim, size: 24),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(a.isPro ? 'PRO TIER' : 'FREE TIER',
+                              style: ts(12,
+                                  color: a.isPro ? Pal.amber : Pal.ink,
+                                  w: FontWeight.w900,
+                                  ls: 1.2)),
+                          Text(
+                              a.isPro
+                                  ? '10-cam sync · TV DRS · milestone cards'
+                                  : 'Radar · BOWL/AUTO · 2-cam · 3 DRS',
+                              style: ts(8.5, color: Pal.dim)),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: a.isPro,
+                      thumbColor: WidgetStateProperty.resolveWith<Color>(
+                          (Set<WidgetState> st) =>
+                              st.contains(WidgetState.selected) ? Pal.amber : Pal.dim),
+                      onChanged: (bool v) {
+                        setState(() => a.isPro = v);
+                        saveProfile(a);
+                        Voice.say(v ? 'Pro tier unlocked.' : 'Free tier.');
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
               Row(
                 children: <Widget>[
                   Expanded(
@@ -2851,31 +3562,26 @@ class _HudScreenState extends State<HudScreen>
                 ],
               ),
               const SizedBox(height: 10),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text('RECENT DELIVERIES',
-                        style: ts(10, color: Pal.cyan, w: FontWeight.w800, ls: 1.4)),
+              Text('RECENT DELIVERIES',
+                  style: ts(10, color: Pal.cyan, w: FontWeight.w800, ls: 1.4)),
+              const SizedBox(height: 4),
+              if (_history.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Center(
+                    child: Text('No deliveries yet.\nBowl one to start the session.',
+                        textAlign: TextAlign.center, style: ts(12, color: Pal.dim)),
                   ),
-                  TextButton(
-                    onPressed: widget.onLogout,
-                    child: Text('LOG OUT', style: ts(10, color: Pal.red, w: FontWeight.w800)),
-                  ),
-                ],
-              ),
-              Expanded(
-                child: _history.isEmpty
-                    ? Center(
-                        child: Text('No deliveries yet.\nBowl one to start the session.',
-                            textAlign: TextAlign.center, style: ts(12, color: Pal.dim)),
-                      )
-                    : ListView.separated(
-                        itemCount: _history.length,
-                        separatorBuilder: (BuildContext c, int i) =>
-                            Divider(height: 1, color: tint(Colors.white, 0.08)),
-                        itemBuilder: (BuildContext c, int i) => _historyRow(_history[i]),
-                      ),
-              ),
+                )
+              else
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: min(_history.length, 20),
+                  separatorBuilder: (BuildContext c, int i) =>
+                      Divider(height: 1, color: tint(Colors.white, 0.08)),
+                  itemBuilder: (BuildContext c, int i) => _historyRow(_history[i]),
+                ),
             ],
           ),
         ),
@@ -2958,25 +3664,42 @@ class _HudScreenState extends State<HudScreen>
 class DrsDialog extends StatefulWidget {
   final Delivery delivery;
   final DrsResult result;
-  const DrsDialog({super.key, required this.delivery, required this.result});
+  final bool pro;
+  const DrsDialog({super.key, required this.delivery, required this.result, this.pro = false});
   @override
   State<DrsDialog> createState() => _DrsDialogState();
 }
 
-class _DrsDialogState extends State<DrsDialog> with SingleTickerProviderStateMixin {
+class _DrsDialogState extends State<DrsDialog> with TickerProviderStateMixin {
   late final AnimationController _ctl;
+  late final AnimationController _trace;
+  TrajectoryPath? _path;
   bool _spoken = false;
+  bool _traceStarted = false;
 
   @override
   void initState() {
     super.initState();
-    _ctl = AnimationController(vsync: this, duration: const Duration(milliseconds: 4200))
+    _trace = AnimationController(vsync: this, duration: const Duration(milliseconds: 3600));
+    if (widget.pro) _path = TrajectoryPath.build(widget.delivery);
+    _ctl = AnimationController(
+        vsync: this, duration: Duration(milliseconds: widget.pro ? 11000 : 4200))
       ..addListener(_tick)
       ..forward();
   }
 
   void _tick() {
-    if (!_spoken && _ctl.value >= 0.84) {
+    final double t = _ctl.value;
+    if (widget.pro) {
+      if (!_traceStarted && t >= 0.30) {
+        _traceStarted = true;
+        _trace.forward(from: 0);
+      }
+      if (!_spoken && t >= 0.72) {
+        _spoken = true;
+        Voice.say(widget.result.speech);
+      }
+    } else if (!_spoken && t >= 0.84) {
       _spoken = true;
       Voice.say(widget.result.speech);
     }
@@ -2985,6 +3708,7 @@ class _DrsDialogState extends State<DrsDialog> with SingleTickerProviderStateMix
   @override
   void dispose() {
     _ctl.dispose();
+    _trace.dispose();
     super.dispose();
   }
 
@@ -3046,6 +3770,233 @@ class _DrsDialogState extends State<DrsDialog> with SingleTickerProviderStateMix
 
   @override
   Widget build(BuildContext context) {
+    return widget.pro ? _buildPro(context) : _buildFree(context);
+  }
+
+  // ------------------------------------------------------------ PRO (TV)
+
+  Widget _stageChip(String label, bool active) {
+    return Container(
+      margin: const EdgeInsets.only(left: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: active ? Pal.amber : tint(Colors.white, 0.06),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(label,
+          style: ts(8.5, color: active ? Colors.black : Pal.dim, w: FontWeight.w900, ls: 0.8)),
+    );
+  }
+
+  Widget _stage1(double t, Delivery d) {
+    final double p = clampD(t / 0.27, 0, 1);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                  color: Pal.red, borderRadius: BorderRadius.circular(4)),
+              child: Text('REPLAY', style: ts(8.5, w: FontWeight.w900, ls: 1)),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('SLOW-MOTION 0.25x · ULTRAEDGE SNICKO',
+                  style: ts(10, color: Pal.cyan, w: FontWeight.w800, ls: 1.1)),
+            ),
+            Text(p < 0.95 ? 'SCANNING...' : (d.hasEdge ? 'SPIKE DETECTED' : 'NO SPIKE'),
+                style: ts(10,
+                    color: p < 0.95 ? Pal.dim : (d.hasEdge ? Pal.amber : Pal.green),
+                    w: FontWeight.w900,
+                    ls: 1)),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: CustomPaint(
+              painter: SnickoPainter(
+                progress: p,
+                hasEdge: d.hasEdge,
+                spikeAt: d.edgeAt,
+                seed: d.id * 7919 + 13,
+              ),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _stage2(DrsResult r, Delivery d) {
+    final double tv = _trace.value;
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Stack(
+              children: <Widget>[
+                Positioned.fill(child: CustomPaint(painter: TurfPainter(), size: Size.infinite)),
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: TracerPainter(
+                      d: d,
+                      path: _path,
+                      view: ViewAngle.frontOn,
+                      pitchM: d.pitchM,
+                      anim: _trace,
+                    ),
+                    size: Size.infinite,
+                  ),
+                ),
+                Positioned(
+                  left: 8,
+                  top: 6,
+                  child: Text('3D BALL TRACKING · PITCH MAP',
+                      style: ts(9.5, color: Pal.cyan, w: FontWeight.w900, ls: 1.2)),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: 200,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              _lamp('PITCHING', r.pitching, r.pitchingText, tv >= 0.62),
+              _lamp('IMPACT', r.impact, r.impactText, tv >= 0.85),
+              _lamp('WICKETS', r.wickets, r.wicketsText, tv >= 0.99),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _stage3(double t, DrsResult r) {
+    final bool out = r.verdict.startsWith('OUT');
+    final bool call = r.verdict.startsWith("UMPIRE");
+    final String big = out ? 'OUT' : (call ? "UMPIRE'S CALL" : 'NOT OUT');
+    final double flash = out ? (sin(t * 11.0 * 2 * pi * 3) + 1) / 2 : 0.0;
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 230,
+          child: CustomPaint(
+            painter: StumpsLedPainter(flash: flash, out: out, calm: call),
+            size: Size.infinite,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: tint(r.verdictColor, 0.2 + 0.25 * flash),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: r.verdictColor, width: 2),
+            ),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(big,
+                        style: ts(56, color: r.verdictColor, w: FontWeight.w900, ls: 4)),
+                  ),
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(r.verdict,
+                        textAlign: TextAlign.center,
+                        style: ts(12, color: Pal.ink, ls: 1)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPro(BuildContext context) {
+    final Size size = MediaQuery.of(context).size;
+    final double w = min(size.width * 0.92, 820.0);
+    final double h = min(size.height * 0.92, 360.0);
+    final DrsResult r = widget.result;
+    final Delivery d = widget.delivery;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(8),
+      child: Container(
+        width: w,
+        height: h,
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: <Color>[Color(0xFF0A1630), Color(0xFF050912)],
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: tint(Pal.amber, 0.7), width: 1.4),
+        ),
+        child: AnimatedBuilder(
+          animation: Listenable.merge(<Listenable>[_ctl, _trace]),
+          builder: (BuildContext context, Widget? child) {
+            final double t = _ctl.value;
+            final int stage = t < 0.30 ? 1 : (t < 0.72 ? 2 : 3);
+            Widget body;
+            if (stage == 1) {
+              body = _stage1(t, d);
+            } else if (stage == 2) {
+              body = _stage2(r, d);
+            } else {
+              body = _stage3(t, r);
+            }
+            return Column(
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.tv, color: Pal.amber, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('DRS · TV REVIEW · BALL #${d.id}',
+                          style: ts(12, color: Pal.amber, w: FontWeight.w900, ls: 1.4)),
+                    ),
+                    _stageChip('1 REPLAY', stage == 1),
+                    _stageChip('2 TRACKING', stage == 2),
+                    _stageChip('3 DECISION', stage == 3),
+                    InkWell(
+                      onTap: () => Navigator.of(context).pop(),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(Icons.close, color: Pal.dim, size: 20),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Expanded(child: body),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  // ----------------------------------------------------------------- FREE
+
+  Widget _buildFree(BuildContext context) {
     final Size size = MediaQuery.of(context).size;
     final double w = min(size.width * 0.9, 780.0);
     final double h = min(size.height * 0.9, 350.0);
@@ -4135,4 +5086,957 @@ class SpeedGraphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant SpeedGraphPainter oldDelegate) => true;
+}
+
+// ============================================================================
+//  Splash / intro (video asset with animated fallback)
+// ============================================================================
+
+class SplashIntroScreen extends StatefulWidget {
+  final VoidCallback onDone;
+  const SplashIntroScreen({super.key, required this.onDone});
+  @override
+  State<SplashIntroScreen> createState() => _SplashIntroScreenState();
+}
+
+class _SplashIntroScreenState extends State<SplashIntroScreen>
+    with SingleTickerProviderStateMixin {
+  static const int introMs = 3500;
+  late final AnimationController _ctl;
+  VideoPlayerController? _vid;
+  Timer? _safety;
+  bool _videoMode = false;
+  bool _done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctl = AnimationController(vsync: this, duration: const Duration(milliseconds: introMs))
+      ..addStatusListener((AnimationStatus s) {
+        if (s == AnimationStatus.completed && !_videoMode) _finish();
+      })
+      ..forward();
+    _tryVideo();
+  }
+
+  Future<void> _tryVideo() async {
+    final VideoPlayerController c = VideoPlayerController.asset('assets/intro.mp4');
+    try {
+      await c.initialize().timeout(const Duration(milliseconds: 1500));
+      if (!mounted || _done) {
+        await c.dispose();
+        return;
+      }
+      await c.setLooping(false);
+      c.addListener(_vidTick);
+      await c.play();
+      _safety = Timer(const Duration(seconds: 12), _finish);
+      setState(() {
+        _vid = c;
+        _videoMode = true;
+      });
+    } catch (_) {
+      try {
+        await c.dispose();
+      } catch (_) {}
+    }
+  }
+
+  void _vidTick() {
+    final VideoPlayerController? c = _vid;
+    if (c == null) return;
+    final v = c.value;
+    if (v.isInitialized &&
+        v.duration > Duration.zero &&
+        v.position >= v.duration - const Duration(milliseconds: 120)) {
+      _finish();
+    }
+  }
+
+  void _finish() {
+    if (_done) return;
+    _done = true;
+    widget.onDone();
+  }
+
+  @override
+  void dispose() {
+    _safety?.cancel();
+    _ctl.dispose();
+    _vid?.removeListener(_vidTick);
+    _vid?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final VideoPlayerController? v = _vid;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          AnimatedBuilder(
+            animation: _ctl,
+            builder: (BuildContext context, Widget? child) {
+              final double t = _ctl.value;
+              final double logo = clampD((t - 0.45) / 0.3, 0, 1);
+              double prog = t;
+              if (_videoMode && v != null && v.value.duration > Duration.zero) {
+                prog = clampD(v.value.position.inMilliseconds / v.value.duration.inMilliseconds,
+                    0, 1);
+              }
+              return Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  CustomPaint(painter: IntroPainter(t), size: Size.infinite),
+                  Align(
+                    alignment: const Alignment(0, -0.1),
+                    child: Opacity(
+                      opacity: logo,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const Icon(Icons.sports_cricket, size: 54, color: Pal.cyan),
+                          const SizedBox(height: 6),
+                          Text('CRICPRISM',
+                              style: ts(40, w: FontWeight.w900, ls: 6 + (1 - logo) * 14)),
+                          const SizedBox(height: 6),
+                          Text('LIVE BROADCAST · SPEED RADAR · AI DRS',
+                              style: ts(10, color: Pal.cyan, w: FontWeight.w800, ls: 2)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 60,
+                    right: 60,
+                    bottom: 28,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Text('LOADING', style: ts(9, color: Pal.dim, ls: 2)),
+                            const Spacer(),
+                            Text('${(prog * 100).round()}%',
+                                style: ts(11, color: Pal.cyan, w: FontWeight.w900)),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: prog,
+                            minHeight: 6,
+                            color: Pal.cyan,
+                            backgroundColor: tint(Colors.white, 0.1),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+          if (_videoMode && v != null && v.value.isInitialized)
+            SizedBox.expand(
+              child: FittedBox(
+                fit: BoxFit.cover,
+                child: SizedBox(
+                  width: v.value.size.width,
+                  height: v.value.size.height,
+                  child: VideoPlayer(v),
+                ),
+              ),
+            ),
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: GestureDetector(
+                  onTap: _finish,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: panelDeco(radius: 16),
+                    child: Text('SKIP >>',
+                        style: ts(11, color: Pal.ink, w: FontWeight.w900, ls: 1.2)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class IntroPainter extends CustomPainter {
+  final double t;
+  IntroPainter(this.t);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect r = Offset.zero & size;
+    canvas.drawRect(
+      r,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[Color(0xFF02050C), Color(0xFF06223A), Color(0xFF031109)],
+        ).createShader(r),
+    );
+    // Stadium floodlight beams
+    final double beam = clampD(t / 0.35, 0, 1);
+    for (int i = 0; i < 5; i++) {
+      final double x = size.width * (0.1 + i * 0.2);
+      final double sway = sin(t * 3 + i) * 18;
+      final Path p = Path()
+        ..moveTo(x, 0)
+        ..lineTo(x - 60 + sway, size.height * 0.85)
+        ..lineTo(x + 60 + sway, size.height * 0.85)
+        ..close();
+      canvas.drawPath(p, Paint()..color = tint(Pal.cyan, 0.07 * beam));
+    }
+    // Pitch ellipse
+    final Offset c = Offset(size.width / 2, size.height * 0.78);
+    canvas.drawOval(
+      Rect.fromCenter(center: c, width: size.width * 0.8, height: size.height * 0.22),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = tint(Pal.green, 0.35 * beam),
+    );
+    // Laser ball on a curved path (quadratic bezier)
+    final double bt = clampD((t - 0.05) / 0.6, 0, 1);
+    final Offset a = Offset(size.width * 0.05, size.height * 0.2);
+    final Offset b = Offset(size.width * 0.45, size.height * 0.95);
+    final Offset e = Offset(size.width * 0.95, size.height * 0.35);
+    Offset at(double u) {
+      final double v = 1 - u;
+      return Offset(
+        v * v * a.dx + 2 * v * u * b.dx + u * u * e.dx,
+        v * v * a.dy + 2 * v * u * b.dy + u * u * e.dy,
+      );
+    }
+
+    if (bt > 0) {
+      final Path trail = Path()..moveTo(a.dx, a.dy);
+      const int n = 40;
+      for (int i = 1; i <= n; i++) {
+        final double u = bt * i / n;
+        final Offset q = at(u);
+        trail.lineTo(q.dx, q.dy);
+      }
+      canvas.drawPath(
+        trail,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 8
+          ..strokeCap = StrokeCap.round
+          ..color = tint(Pal.cyan, 0.4)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+      );
+      canvas.drawPath(
+        trail,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4
+          ..strokeCap = StrokeCap.round
+          ..color = bt < 0.5 ? Pal.cyan : Pal.amber,
+      );
+      final Offset head = at(bt);
+      canvas.drawCircle(head, 12, Paint()..color = tint(Pal.amber, 0.5));
+      canvas.drawCircle(head, 5, Paint()..color = Colors.white);
+    }
+    // Bounce ring
+    if (bt >= 0.5) {
+      final double rr = clampD((bt - 0.5) / 0.5, 0, 1);
+      final Offset bp = at(0.5);
+      canvas.drawCircle(
+        bp,
+        8 + rr * 40,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = tint(Pal.red, 0.8 * (1 - rr)),
+      );
+    }
+    // Flash when the logo lands
+    final double fl = 1 - clampD((t - 0.62).abs() / 0.08, 0, 1);
+    if (fl > 0) canvas.drawRect(r, Paint()..color = tint(Colors.white, 0.18 * fl));
+  }
+
+  @override
+  bool shouldRepaint(covariant IntroPainter oldDelegate) => oldDelegate.t != t;
+}
+
+// ============================================================================
+//  Flashing LED stumps (Pro TV DRS, stage 3)
+// ============================================================================
+
+class StumpsLedPainter extends CustomPainter {
+  final double flash;
+  final bool out;
+  final bool calm;
+  StumpsLedPainter({required this.flash, required this.out, required this.calm});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double w = size.width;
+    final double h = size.height;
+    final double sw = w * 0.07;
+    final double gap = w * 0.16;
+    final double top = h * 0.16;
+    final double bottom = h * 0.9;
+    final Color led = out ? Pal.red : (calm ? Pal.amber : tint(Colors.white, 0.35));
+    final double glow = out ? 0.25 + 0.75 * flash : (calm ? 0.55 : 0.12);
+    final double cx = w / 2;
+    for (int i = -1; i <= 1; i++) {
+      final double x = cx + i * gap;
+      final RRect stump = RRect.fromRectAndRadius(
+        Rect.fromLTRB(x - sw / 2, top, x + sw / 2, bottom),
+        Radius.circular(sw / 2),
+      );
+      canvas.drawRRect(stump, Paint()..color = const Color(0xFFE8D9B0));
+      canvas.drawRRect(
+        stump,
+        Paint()
+          ..color = tint(led, glow)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
+      );
+      canvas.drawRect(
+        Rect.fromLTRB(x - 1.5, top + 4, x + 1.5, bottom - 4),
+        Paint()..color = tint(led, glow.clamp(0.2, 1.0).toDouble()),
+      );
+    }
+    for (int i = 0; i < 2; i++) {
+      final double x0 = cx + (i - 1) * gap + sw / 2;
+      final double x1 = x0 + gap - sw;
+      final Rect bail = Rect.fromLTRB(x0, top - 6, x1, top - 1);
+      canvas.drawRect(
+        bail,
+        Paint()
+          ..color = tint(led, glow)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+      );
+      canvas.drawRect(bail, Paint()..color = tint(led, glow.clamp(0.3, 1.0).toDouble()));
+    }
+    canvas.drawLine(Offset(w * 0.1, bottom), Offset(w * 0.9, bottom),
+        Paint()
+          ..color = tint(Colors.white, 0.3)
+          ..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(covariant StumpsLedPainter oldDelegate) =>
+      oldDelegate.flash != flash || oldDelegate.out != out || oldDelegate.calm != calm;
+}
+
+// ============================================================================
+//  Multi-cam sync sheet (Host / Join CAM 1..10)
+// ============================================================================
+
+class _MultiCamSheet extends StatefulWidget {
+  final MultiCamSync sync;
+  final bool isPro;
+  final String defaultName;
+  final ValueChanged<SyncEventType> onAction;
+  const _MultiCamSheet({
+    required this.sync,
+    required this.isPro,
+    required this.defaultName,
+    required this.onAction,
+  });
+  @override
+  State<_MultiCamSheet> createState() => _MultiCamSheetState();
+}
+
+class _MultiCamSheetState extends State<_MultiCamSheet> {
+  late final TextEditingController _name = TextEditingController(text: widget.defaultName);
+  final TextEditingController _ip =
+      TextEditingController(text: MultiCamSync.defaultHotspotIp);
+  bool _host = true;
+  int _pref = 0;
+  String _addr = '';
+  bool _busy = false;
+  String _err = '';
+
+  int get _limit => widget.isPro ? MultiCamSync.maxDevices : 2;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.sync.role == SyncRole.join) _host = false;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _ip.dispose();
+    super.dispose();
+  }
+
+  Future<void> _start() async {
+    setState(() {
+      _busy = true;
+      _err = '';
+    });
+    try {
+      if (_host) {
+        final String a = await widget.sync.startHost(name: _name.text, limit: _limit);
+        if (mounted) setState(() => _addr = a);
+      } else {
+        await widget.sync.join(_ip.text,
+            name: _name.text, preferredCam: _pref == 0 ? null : _pref);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _err = 'Could not start: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _stop() async {
+    await widget.sync.stop();
+    if (mounted) setState(() => _addr = '');
+  }
+
+  Widget _roleChip(String label, bool sel, VoidCallback onTap) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: widget.sync.isActive ? null : onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: sel ? Pal.cyan : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tint(Pal.cyan, 0.5)),
+          ),
+          child: Center(
+            child: Text(label,
+                style: ts(11, color: sel ? Colors.black : Pal.ink, w: FontWeight.w900, ls: 1)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _trigBtn(String label, Color c, SyncEventType t, bool enabled) {
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: OutlinedButton(
+          onPressed: enabled ? () => widget.onAction(t) : null,
+          style: OutlinedButton.styleFrom(side: BorderSide(color: tint(c, 0.8))),
+          child: Text(label, style: ts(11, color: c, w: FontWeight.w900, ls: 0.8)),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final MultiCamSync s = widget.sync;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(14),
+      child: StreamBuilder<SyncStatus>(
+        stream: s.statusStream,
+        initialData: s.status,
+        builder: (BuildContext context, AsyncSnapshot<SyncStatus> snap) {
+          final bool active = s.isActive;
+          final bool running = s.role != null;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  const Icon(Icons.hub, color: Pal.cyan, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text('MULTI-CAM SYNC',
+                        style: ts(13, color: Pal.cyan, w: FontWeight.w900, ls: 1.4)),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: tint(widget.isPro ? Pal.amber : Pal.dim, 0.2),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(widget.isPro ? 'PRO · 10 DEVICES' : 'FREE · 2 DEVICES',
+                        style: ts(9, color: widget.isPro ? Pal.amber : Pal.ink,
+                            w: FontWeight.w900, ls: 1)),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Pal.dim),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              if (!widget.isPro)
+                Text('Free tier: host + 1 phone. Turn on PRO in the profile drawer for all 10.',
+                    style: ts(9.5, color: Pal.dim)),
+              const SizedBox(height: 8),
+              Row(children: <Widget>[
+                _roleChip('HOST (CAM 1)', _host, () => setState(() => _host = true)),
+                const SizedBox(width: 8),
+                _roleChip('JOIN CAM', !_host, () => setState(() => _host = false)),
+              ]),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _name,
+                enabled: !running,
+                style: ts(13),
+                decoration: InputDecoration(
+                  labelText: 'Device name',
+                  isDense: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              if (!_host) ...<Widget>[
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        controller: _ip,
+                        enabled: !running,
+                        keyboardType: TextInputType.number,
+                        style: ts(13),
+                        decoration: InputDecoration(
+                          labelText: 'Host IP (hotspot phone)',
+                          isDense: true,
+                          border:
+                              OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    DropdownButton<int>(
+                      value: _pref,
+                      dropdownColor: const Color(0xFF101B2C),
+                      items: <DropdownMenuItem<int>>[
+                        DropdownMenuItem<int>(value: 0, child: Text('AUTO CAM', style: ts(11))),
+                        for (int i = 2; i <= MultiCamSync.maxDevices; i++)
+                          DropdownMenuItem<int>(value: i, child: Text('CAM $i', style: ts(11))),
+                      ],
+                      onChanged: running ? null : (int? v) => setState(() => _pref = v ?? 0),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _busy ? null : (running ? _stop : _start),
+                      child: Text(
+                          running ? 'DISCONNECT' : (_host ? 'START HOSTING' : 'CONNECT'),
+                          style: ts(12, color: Colors.black, w: FontWeight.w900, ls: 1)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (_addr.isNotEmpty)
+                Text('Other phones join: $_addr', style: ts(11, color: Pal.green)),
+              if (_err.isNotEmpty) Text(_err, style: ts(10.5, color: Pal.red)),
+              Text(s.statusMessage.isEmpty ? 'Not connected' : s.statusMessage,
+                  style: ts(10.5, color: active ? Pal.green : Pal.dim)),
+              const SizedBox(height: 6),
+              StreamBuilder<List<CamInfo>>(
+                stream: s.roster,
+                initialData: s.devices,
+                builder: (BuildContext context, AsyncSnapshot<List<CamInfo>> rs) {
+                  final List<CamInfo> list = rs.data ?? const <CamInfo>[];
+                  return Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: list
+                        .map((CamInfo c) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: panelDeco(
+                                  radius: 12,
+                                  border: c.cam == s.camNumber ? Pal.cyan : null),
+                              child: Text('${c.isHost ? '★ ' : ''}${c.label} · ${c.name}',
+                                  style: ts(10, w: FontWeight.w800)),
+                            ))
+                        .toList(),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  _trigBtn('RELEASE', Pal.cyan, SyncEventType.release, active),
+                  _trigBtn('IMPACT', Pal.red, SyncEventType.impact, active),
+                  _trigBtn('HIGHLIGHT', Pal.amber, SyncEventType.highlight, active),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ============================================================================
+//  Video upload: mark release + impact frames -> ball speed -> trajectory + DRS
+// ============================================================================
+
+class VideoAnalysisScreen extends StatefulWidget {
+  final String path;
+  final double pitchM;
+  const VideoAnalysisScreen({super.key, required this.path, required this.pitchM});
+  @override
+  State<VideoAnalysisScreen> createState() => _VideoAnalysisScreenState();
+}
+
+class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
+  VideoPlayerController? _c;
+  Duration? _rel;
+  Duration? _imp;
+  double _fps = 30;
+  String _err = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    final VideoPlayerController c = VideoPlayerController.file(File(widget.path));
+    _c = c;
+    try {
+      await c.initialize();
+      c.addListener(_tick);
+      if (mounted) setState(() {});
+    } catch (_) {
+      if (mounted) setState(() => _err = 'This video cannot be played.');
+    }
+  }
+
+  void _tick() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _c?.removeListener(_tick);
+    _c?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _step(int frames) async {
+    final VideoPlayerController? c = _c;
+    if (c == null) return;
+    await c.pause();
+    final int us = (frames * 1000000 / _fps).round();
+    Duration p = c.value.position + Duration(microseconds: us);
+    if (p < Duration.zero) p = Duration.zero;
+    if (p > c.value.duration) p = c.value.duration;
+    await c.seekTo(p);
+  }
+
+  double? get _kmh {
+    final Duration? r = _rel;
+    final Duration? i = _imp;
+    if (r == null || i == null) return null;
+    final double dt = (i - r).inMicroseconds / 1000000.0;
+    if (dt <= 0.02) return null;
+    final double v = (widget.pitchM - 1.0) / dt * 3.6;
+    if (v < 20 || v > 175) return null;
+    return v;
+  }
+
+  String _fmt(Duration? d) => d == null ? '--' : '${(d.inMilliseconds / 1000).toStringAsFixed(3)} s';
+
+  Widget _btn(String label, Color col, VoidCallback? onTap) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(side: BorderSide(color: tint(col, 0.8))),
+        child: Text(label, style: ts(11, color: col, w: FontWeight.w900, ls: 0.8)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final VideoPlayerController? c = _c;
+    final bool ready = c != null && c.value.isInitialized;
+    final double? kmh = _kmh;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                children: <Widget>[
+                  Expanded(
+                    child: Center(
+                      child: _err.isNotEmpty
+                          ? Text(_err, style: ts(13, color: Pal.red))
+                          : (!ready
+                              ? const CircularProgressIndicator()
+                              : AspectRatio(
+                                  aspectRatio: c!.value.aspectRatio,
+                                  child: VideoPlayer(c!),
+                                )),
+                    ),
+                  ),
+                  if (ready)
+                    Row(
+                      children: <Widget>[
+                        IconButton(
+                          icon: Icon(c!.value.isPlaying ? Icons.pause : Icons.play_arrow,
+                              color: Pal.cyan),
+                          onPressed: () => c!.value.isPlaying ? c!.pause() : c!.play(),
+                        ),
+                        Expanded(
+                          child: Slider(
+                            value: clampD(c!.value.position.inMilliseconds.toDouble(), 0,
+                                max(1, c!.value.duration.inMilliseconds.toDouble())),
+                            min: 0,
+                            max: max(1, c!.value.duration.inMilliseconds.toDouble()),
+                            onChanged: (double v) =>
+                                c!.seekTo(Duration(milliseconds: v.round())),
+                          ),
+                        ),
+                        Text(_fmt(c!.value.position), style: ts(10, color: Pal.dim)),
+                        const SizedBox(width: 8),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            Container(
+              width: 240,
+              padding: const EdgeInsets.all(10),
+              decoration: panelDeco(radius: 0),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        IconButton(
+                          icon: const Icon(Icons.arrow_back, color: Pal.dim),
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                        Expanded(
+                          child: Text('VIDEO SPEED + DRS',
+                              style: ts(11, color: Pal.cyan, w: FontWeight.w900, ls: 1.2)),
+                        ),
+                      ],
+                    ),
+                    Text(
+                        'Step to the frame where the ball leaves the hand, tap MARK RELEASE. Then step to the frame where it reaches the stumps / bat, tap MARK IMPACT.',
+                        style: ts(9, color: Pal.dim)),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: <Widget>[
+                        Text('FPS', style: ts(10, color: Pal.dim)),
+                        const SizedBox(width: 6),
+                        for (final double f in <double>[30, 60])
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text('${f.round()}',
+                                  style: ts(10, color: _fps == f ? Colors.black : Pal.ink)),
+                              selected: _fps == f,
+                              selectedColor: Pal.cyan,
+                              onSelected: (bool v) => setState(() => _fps = f),
+                            ),
+                          ),
+                      ],
+                    ),
+                    Row(
+                      children: <Widget>[
+                        Expanded(child: _btn('◀ 1 FRAME', Pal.ink, ready ? () => _step(-1) : null)),
+                        const SizedBox(width: 6),
+                        Expanded(child: _btn('1 FRAME ▶', Pal.ink, ready ? () => _step(1) : null)),
+                      ],
+                    ),
+                    _btn('MARK RELEASE', Pal.cyan,
+                        ready ? () => setState(() => _rel = c!.value.position) : null),
+                    Text('Release: ${_fmt(_rel)}', style: ts(10)),
+                    _btn('MARK IMPACT', Pal.red,
+                        ready ? () => setState(() => _imp = c!.value.position) : null),
+                    Text('Impact: ${_fmt(_imp)}', style: ts(10)),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: panelDeco(radius: 10),
+                      child: Column(
+                        children: <Widget>[
+                          Text('BALL SPEED (avg, release to impact)',
+                              textAlign: TextAlign.center, style: ts(8.5, color: Pal.dim)),
+                          Text(kmh == null ? '--' : '${kmh.toStringAsFixed(1)} km/h',
+                              style: ts(22, color: Pal.amber, w: FontWeight.w900, ls: 0)),
+                          Text('pitch ${widget.pitchM.toStringAsFixed(2)} m', style: ts(8.5, color: Pal.dim)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton(
+                      onPressed: kmh == null ? null : () => Navigator.of(context).pop(kmh),
+                      child: Text('RUN TRAJECTORY + DRS',
+                          style: ts(11, color: Colors.black, w: FontWeight.w900)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+//  IPL-style milestone broadcast card (Pro)
+// ============================================================================
+
+class Milestone {
+  final String badge;
+  final String name;
+  final String age;
+  final String role;
+  final String? photoPath;
+  final String line1;
+  final String line2;
+  final String topSpeed;
+  const Milestone({
+    required this.badge,
+    required this.name,
+    required this.age,
+    required this.role,
+    required this.photoPath,
+    required this.line1,
+    required this.line2,
+    required this.topSpeed,
+  });
+
+  String get summary =>
+      'CricPrism milestone: $name ($role, age $age) $badge - $line1, $line2, top speed $topSpeed';
+}
+
+class MilestoneCard extends StatelessWidget {
+  final Milestone m;
+  const MilestoneCard({super.key, required this.m});
+
+  @override
+  Widget build(BuildContext context) {
+    final Size size = MediaQuery.of(context).size;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(8),
+      child: Container(
+        width: min(size.width * 0.9, 640.0),
+        height: min(size.height * 0.88, 300.0),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: <Color>[Color(0xFF0B2A6F), Color(0xFF3A0F6E), Color(0xFF12041F)],
+          ),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Pal.amber, width: 2),
+          boxShadow: <BoxShadow>[
+            BoxShadow(color: tint(Pal.amber, 0.45), blurRadius: 28, spreadRadius: 1),
+          ],
+        ),
+        child: Column(
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Text('CRICPRISM', style: ts(12, color: Pal.amber, w: FontWeight.w900, ls: 3)),
+                const Spacer(),
+                Text('MILESTONE', style: ts(10, color: Pal.ink, w: FontWeight.w800, ls: 2)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: const BoxDecoration(shape: BoxShape.circle, color: Pal.amber),
+                    child: profileAvatar(m.name, m.photoPath, 52),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(m.name.toUpperCase(),
+                              style: ts(24, w: FontWeight.w900, ls: 1.5)),
+                        ),
+                        const SizedBox(height: 2),
+                        Text('${m.role.toUpperCase()} · AGE ${m.age}',
+                            style: ts(11, color: Pal.cyan, w: FontWeight.w800, ls: 1.2)),
+                        const SizedBox(height: 10),
+                        Text(m.line1, style: ts(26, w: FontWeight.w900, ls: 0)),
+                        const SizedBox(height: 4),
+                        Text(m.line2, style: ts(11.5, color: Pal.ink, w: FontWeight.w700)),
+                        const SizedBox(height: 4),
+                        Text('TOP SPEED ${m.topSpeed}',
+                            style: ts(10.5, color: Pal.amber, w: FontWeight.w800, ls: 1)),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    decoration: BoxDecoration(
+                      color: Pal.amber,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(m.badge,
+                        style: ts(40, color: Colors.black, w: FontWeight.w900, ls: 1)),
+                  ),
+                ],
+              ),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                TextButton.icon(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: m.summary));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Summary copied - paste it anywhere to share.')),
+                    );
+                  },
+                  icon: const Icon(Icons.copy, size: 16),
+                  label: const Text('COPY TO SHARE'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text('DONE', style: ts(12, color: Colors.black, w: FontWeight.w900)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
