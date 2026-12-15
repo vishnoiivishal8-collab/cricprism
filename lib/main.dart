@@ -1541,6 +1541,7 @@ class _HudScreenState extends State<HudScreen>
   int _bowlerIdx = 0;
   final List<BallDot> _over = <BallDot>[];
   bool _overDone = false;
+  int _maxOvers = 5;
 
   bool _simAuto = false;
   Timer? _simTimer;
@@ -1567,6 +1568,9 @@ class _HudScreenState extends State<HudScreen>
   final TextEditingController _tcBowl = TextEditingController();
   final TextEditingController _tcOrder = TextEditingController();
   final TextEditingController _tcBowlers = TextEditingController();
+  final TextEditingController _tcOvers = TextEditingController();
+  final TextEditingController _tcCap = TextEditingController();
+  final TextEditingController _tcWk = TextEditingController();
 
   @override
   void initState() {
@@ -1603,6 +1607,9 @@ class _HudScreenState extends State<HudScreen>
     _tcBowl.dispose();
     _tcOrder.dispose();
     _tcBowlers.dispose();
+    _tcOvers.dispose();
+    _tcCap.dispose();
+    _tcWk.dispose();
     final CameraController? c = _cam;
     _cam = null;
     _disposeCam(c);
@@ -1889,7 +1896,11 @@ class _HudScreenState extends State<HudScreen>
       _striker = _nonStriker;
       _nonStriker = tmp;
       _overDone = true;
-      sb.write(' Over complete. $_teamRuns for $_teamWkts after ${_legalBalls ~/ 6} overs.');
+      if (_legalBalls >= _maxOvers * 6) {
+        sb.write(' Innings complete after $_maxOvers overs! Total $_teamRuns for $_teamWkts.');
+      } else {
+        sb.write(' Over complete. $_teamRuns for $_teamWkts after ${_legalBalls ~/ 6} overs.');
+      }
     }
     if (_teamWkts >= 10) sb.write(' All out for $_teamRuns.');
     return sb.toString();
@@ -2221,6 +2232,9 @@ class _HudScreenState extends State<HudScreen>
     _tcBowl.text = _teamBowl;
     _tcOrder.text = _batNames.join(', ');
     _tcBowlers.text = _bowlNames.join(', ');
+    _tcOvers.text = _maxOvers.toString();
+    _tcCap.text = _batNames.firstWhere((e) => e.contains('(C)'), orElse: () => '').replaceAll('(C)', '').trim();
+    _tcWk.text = _batNames.firstWhere((e) => e.contains('(WK)'), orElse: () => '').replaceAll('(WK)', '').trim();
     Widget field(String label, TextEditingController c) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
@@ -2258,7 +2272,14 @@ class _HudScreenState extends State<HudScreen>
                     const SizedBox(width: 8),
                     Expanded(child: field('Bowling team', _tcBowl)),
                   ]),
-                  field('Batting order (comma separated, first two open)', _tcOrder),
+                  Row(children: <Widget>[
+                    Expanded(child: field('Overs (e.g. 5, 10, 20)', _tcOvers)),
+                    const SizedBox(width: 8),
+                    Expanded(child: field('Captain (C)', _tcCap)),
+                    const SizedBox(width: 8),
+                    Expanded(child: field('Keeper (WK)', _tcWk)),
+                  ]),
+                  field('Batting order 1-11 (comma separated, first 2 open)', _tcOrder),
                   field('Bowlers (comma separated)', _tcBowlers),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
@@ -2277,7 +2298,21 @@ class _HudScreenState extends State<HudScreen>
                             if (_tcBowl.text.trim().isNotEmpty) {
                               _teamBowl = _tcBowl.text.trim().toUpperCase();
                             }
-                            final List<String> bo = _split(_tcOrder.text);
+                            final int? ov = int.tryParse(_tcOvers.text.trim());
+                      if (ov != null && ov > 0 && ov <= 50) _maxOvers = ov;
+                      final String cap = _tcCap.text.trim().toLowerCase();
+                      final String wk = _tcWk.text.trim().toLowerCase();
+                      String tagRole(String raw) {
+                        String clean = raw.replaceAll('(C)', '').replaceAll('(WK)', '').trim();
+                        final String low = clean.toLowerCase();
+                        final bool isC = cap.isNotEmpty && low == cap;
+                        final bool isW = wk.isNotEmpty && low == wk;
+                        if (isC && isW) return '$clean (C/WK)';
+                        if (isC) return '$clean (C)';
+                        if (isW) return '$clean (WK)';
+                        return clean;
+                      }
+                      final List<String> bo = _split(_tcOrder.text).map(tagRole).toList();
                             for (int i = 0; i < bo.length && i < _batNames.length; i++) {
                               _batNames[i] = bo[i];
                               if (i < _batters.length) _batters[i].name = bo[i];
@@ -3123,7 +3158,7 @@ class _HudScreenState extends State<HudScreen>
     final Bowler b = _bowlers[_bowlerIdx];
     final Batter st = _batters[_striker];
     final Batter ns = _batters[_nonStriker];
-    final String overs = '${_legalBalls ~/ 6}.${_legalBalls % 6}';
+    final String overs = '${_legalBalls ~/ 6}.${_legalBalls % 6}/$_maxOvers';
     final double crr = _legalBalls == 0 ? 0.0 : _teamRuns * 6.0 / _legalBalls;
     final int legalInOver = _over.where((BallDot x) => x.label != 'Wd').length;
     final int hollow = max(0, 6 - legalInOver);
