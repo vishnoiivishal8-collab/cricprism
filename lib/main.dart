@@ -364,7 +364,7 @@ class MotionRadar {
   static const double boxB = 0.72;
 
   double pitchM = 20.12;
-  int threshold = 28;
+  int threshold = 48;
 
   List<int> _prev = <int>[];
   final List<_Hit> _track = <_Hit>[];
@@ -422,11 +422,11 @@ class MotionRadar {
       }
     }
     // Whole-frame change = camera shake / exposure flicker: discard.
-    if (total > gw * gh * 0.28) {
+    if (total > gw * gh * 0.14) {
       _track.clear();
       return null;
     }
-    if (inBox >= 1 && inBox <= 36) {
+    if (inBox >= 3 && inBox <= 30) {
       _track.add(_Hit(nowUs / 1000000.0, sumY / inBox));
       _lastHitUs = nowUs;
       return null;
@@ -442,7 +442,8 @@ class MotionRadar {
 
   double? _finalize() {
     final int n = _track.length;
-    if (n < 4) return null;
+    if (n < 5) return null;
+    if ((_track.last.y - _track.first.y).abs() < 0.14) return null;
     final double t0 = _track.first.t;
     double sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
     for (final _Hit h in _track) {
@@ -1470,7 +1471,7 @@ class _HudScreenState extends State<HudScreen>
   bool _camBusy = false;
   final MotionRadar _radar = MotionRadar();
   bool _detect = true;
-  double _sens = 0.5;
+  double _sens = 0.25;
   final ValueNotifier<String> _radarStatus = ValueNotifier<String>('NO CAMERA - SIM');
 
   late final AnimationController _traceCtl;
