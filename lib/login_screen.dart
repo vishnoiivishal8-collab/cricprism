@@ -8,6 +8,7 @@ typedef AuthDone = void Function(String name, String email, bool isGuest);
 
 class SupabaseBoot {
   static bool _done = false;
+  static bool get isConfigured => !SUPABASE_URL.contains("YOUR-PROJECT") && !SUPABASE_ANON_KEY.contains("YOUR-ANON");
   static Future<void> ensureInitialized() async {
     if (_done) return;
     await Supabase.initialize(url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY);
