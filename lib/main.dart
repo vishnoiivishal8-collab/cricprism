@@ -404,19 +404,41 @@ class MotionRadar {
     if (prev.length != cur.length) return null;
     if (nowUs < _coolUntilUs) return null;
 
+    final bool hasUV = img.planes.length >= 3;
+    final uPlane = hasUV ? img.planes[1] : null;
+    final vPlane = hasUV ? img.planes[2] : null;
+    final int uvPixStride = uPlane?.bytesPerPixel ?? 1;
+
     int total = 0;
     int inBox = 0;
     double sumY = 0;
     for (int gy = 0; gy < gh; gy++) {
       final double ny = (gy + 0.5) / gh;
+      final int yPx = ((gy + 0.5) * h / gh).floor();
       for (int gx = 0; gx < gw; gx++) {
         final int i = gy * gw + gx;
         if ((cur[i] - prev[i]).abs() > threshold) {
           total++;
           final double nx = (gx + 0.5) / gw;
           if (nx >= boxL && nx <= boxR && ny >= boxT && ny <= boxB) {
-            inBox++;
-            sumY += ny;
+            bool isBallColor = true;
+            if (hasUV && uPlane != null && vPlane != null) {
+              final int xPx = ((gx + 0.5) * w / gw).floor();
+              final int uvIdx = (yPx >> 1) * uPlane.bytesPerRow + (xPx >> 1) * uvPixStride;
+              if (uvIdx >= 0 && uvIdx < uPlane.bytes.length && uvIdx < vPlane.bytes.length) {
+                final int yVal = cur[i];
+                final int u = uPlane.bytes[uvIdx];
+                final int v = vPlane.bytes[uvIdx];
+                final bool isRed = v > 152 && u < 126;
+                final bool isGreen = v < 110 && u < 126;
+                final bool isWhite = yVal > 205 && (u - 128).abs() < 15 && (v - 128).abs() < 15;
+                isBallColor = isRed || isGreen || isWhite;
+              }
+            }
+            if (isBallColor) {
+              inBox++;
+              sumY += ny;
+            }
           }
         }
       }
@@ -426,7 +448,7 @@ class MotionRadar {
       _track.clear();
       return null;
     }
-    if (inBox >= 3 && inBox <= 30) {
+    if (inBox >= 3 && inBox <= 22) {
       _track.add(_Hit(nowUs / 1000000.0, sumY / inBox));
       _lastHitUs = nowUs;
       return null;
