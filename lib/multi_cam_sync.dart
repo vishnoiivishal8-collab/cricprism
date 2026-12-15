@@ -4,20 +4,68 @@ import 'dart:io';
 
 enum SyncRole { host, join }
 enum SyncEventType { release, impact, highlight }
+enum SyncStatus { idle, hosting, connecting, connected, reconnecting, error }
+
+class CamInfo {
+  final int cam;
+  final String name;
+  final bool isHost;
+  const CamInfo(this.cam, this.name, this.isHost);
+  String get label => 'CAM $cam';
+  Map<String, dynamic> toJson() => <String, dynamic>{'cam': cam, 'name': name, 'host': isHost};
+}
 
 class SyncEvent {
   final SyncEventType type;
   final int cam;
   final int ts;
-  const SyncEvent({required this.type, required this.cam, required this.ts});
+  final int seq;
+  final Map<String, dynamic> data;
+
+  const SyncEvent({
+    required this.type,
+    required this.cam,
+    required this.ts,
+    required this.seq,
+    this.data = const <String, dynamic>{},
+  });
+
   String get camLabel => 'CAM $cam';
-  Map<String, dynamic> toJson() => {'type': 'sync', 'event': type.name, 'cam': cam, 'ts': ts};
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'type': 'sync',
+        'event': type.name,
+        'cam': cam,
+        'ts': ts,
+        'seq': seq,
+        'data': data,
+      };
+
   static SyncEvent? fromJson(Map<String, dynamic> m, {int? cam}) {
-    final t = SyncEventType.values.where((e) => e.name == m['event']).firstOrNull;
-    final ts = m['ts'], c = cam ?? m['cam'];
+    SyncEventType? t;
+    for (final SyncEventType e in SyncEventType.values) {
+      if (e.name == m['event']) t = e;
+    }
+    final dynamic ts = m['ts'];
+    final dynamic c = cam ?? m['cam'];
+    final dynamic seq = m['seq'];
+    final dynamic d = m['data'];
     if (t == null || ts is! int || c is! int) return null;
-    return SyncEvent(type: t, cam: c, ts: ts);
+    return SyncEvent(
+      type: t,
+      cam: c,
+      ts: ts,
+      seq: seq is int ? seq : 0,
+      data: d is Map ? Map<String, dynamic>.from(d) : const <String, dynamic>{},
+    );
   }
+}
+
+class _Peer {
+  final WebSocket ws;
+  final int cam;
+  String name;
+  _Peer(this.ws, this.cam, this.name);
 }
 
 class MultiCamSync {
@@ -25,108 +73,407 @@ class MultiCamSync {
   static const int maxDevices = 10;
   static const String defaultHotspotIp = '192.168.43.1';
 
-  final _eventsCtl = StreamController<SyncEvent>.broadcast();
-  final _statusCtl = StreamController<String>.broadcast();
-  Stream<SyncEvent> get events => _eventsCtl.stream;
-  Stream<String> get statusStream => _statusCtl.stream;
+  final StreamController<SyncEvent> _eventsCtl = StreamController<SyncEvent>.broadcast();
+  final StreamController<List<CamInfo>> _rosterCtl = StreamController<List<CamInfo>>.broadcast();
+  final StreamController<SyncStatus> _statusCtl = StreamController<SyncStatus>.broadcast();
 
   SyncRole? _role;
-  String statusMessage = '';
+  SyncStatus _status = SyncStatus.idle;
+  String _statusMessage = '';
   int _cam = 0;
+  String _name = 'Device';
+  int _seq = 0;
+  bool _stopping = false;
+  bool _fatal = false;
+  int _limit = maxDevices;
+  List<CamInfo> _roster = const <CamInfo>[];
+
   HttpServer? _server;
-  final Map<int, WebSocket> _peers = {};
+  final Map<int, _Peer> _peers = <int, _Peer>{};
   WebSocket? _socket;
+  String? _hostIp;
+  int? _wantCam;
+  int _offsetMs = 0;
+  int _bestRtt = 1 << 30;
+  int _pingCount = 0;
+  Timer? _pingTimer;
+  Timer? _retryTimer;
 
-  int get deviceCount => _role == SyncRole.host ? _peers.length + 1 : (_socket != null ? 1 : 0);
-  int localTimeMs(SyncEvent e) => e.ts;
+  Stream<SyncEvent> get events => _eventsCtl.stream;
+  Stream<List<CamInfo>> get roster => _rosterCtl.stream;
+  Stream<SyncStatus> get statusStream => _statusCtl.stream;
 
-  Future<String> startHost() async {
+  SyncRole? get role => _role;
+  SyncStatus get status => _status;
+  String get statusMessage => _statusMessage;
+  int get camNumber => _cam;
+  String get camLabel => _cam == 0 ? '-' : 'CAM $_cam';
+  List<CamInfo> get devices => _roster;
+  int get deviceCount => _roster.length;
+  int get limit => _limit;
+  int get clockOffsetMs => _offsetMs;
+
+  bool get isActive =>
+      _role == SyncRole.host ? _server != null : (_socket != null && _status == SyncStatus.connected);
+
+  int _nowMs() => DateTime.now().millisecondsSinceEpoch;
+  int localTimeMs(SyncEvent e) => e.ts - _offsetMs;
+
+  static Future<List<String>> localAddresses() async {
+    final List<String> out = <String>[];
+    try {
+      final List<NetworkInterface> ifs = await NetworkInterface.list(
+          type: InternetAddressType.IPv4, includeLoopback: false);
+      for (final NetworkInterface i in ifs) {
+        for (final InternetAddress a in i.addresses) {
+          out.add(a.address);
+        }
+      }
+    } catch (_) {}
+    out.sort((String a, String b) {
+      final int pa = a.startsWith('192.168.') ? 0 : 1;
+      final int pb = b.startsWith('192.168.') ? 0 : 1;
+      return pa.compareTo(pb);
+    });
+    return out;
+  }
+
+  Future<String> startHost({String name = 'Host', int limit = maxDevices}) async {
     await stop();
+    _limit = limit < 2 ? 2 : (limit > maxDevices ? maxDevices : limit);
+    _stopping = false;
     _role = SyncRole.host;
     _cam = 1;
-    _server = await HttpServer.bind(InternetAddress.anyIPv4, port);
-    _server!.listen((req) async {
-      if (!WebSocketTransformer.isUpgradeRequest(req) || _peers.length >= maxDevices - 1) {
-        req.response.statusCode = 503;
-        await req.response.close();
+    _name = _cleanName(name, 'Host');
+    _offsetMs = 0;
+    try {
+      final HttpServer server = await HttpServer.bind(InternetAddress.anyIPv4, port);
+      _server = server;
+      server.listen(
+        _onRequest,
+        onError: (Object e) => _setStatus(SyncStatus.error, 'Server error: $e'),
+      );
+    } on SocketException catch (e) {
+      _role = null;
+      _cam = 0;
+      _setStatus(SyncStatus.error, 'Cannot open port $port: ${e.message}');
+      rethrow;
+    }
+    _publishRoster();
+    final List<String> ips = await localAddresses();
+    final String addr = ips.isEmpty ? 'port $port' : '${ips.first}:$port';
+    _setStatus(SyncStatus.hosting, 'Hosting on $addr');
+    return addr;
+  }
+
+  Future<void> _onRequest(HttpRequest req) async {
+    if (!WebSocketTransformer.isUpgradeRequest(req)) {
+      req.response.statusCode = HttpStatus.upgradeRequired;
+      req.response.write('CricPrism multi-cam sync');
+      await req.response.close();
+      return;
+    }
+    if (_peers.length >= _limit - 1) {
+      req.response.statusCode = HttpStatus.serviceUnavailable;
+      req.response.write('FULL');
+      await req.response.close();
+      return;
+    }
+    WebSocket ws;
+    try {
+      ws = await WebSocketTransformer.upgrade(req);
+    } catch (_) {
+      return;
+    }
+    ws.pingInterval = const Duration(seconds: 5);
+
+    _Peer? peer;
+    final Timer helloTimeout = Timer(const Duration(seconds: 4), () {
+      if (peer == null) ws.close(WebSocketStatus.policyViolation);
+    });
+
+    void dropped() {
+      helloTimeout.cancel();
+      final _Peer? p = peer;
+      if (p != null && _peers[p.cam] == p) {
+        _peers.remove(p.cam);
+        _publishRoster();
+      }
+    }
+
+    ws.listen(
+      (dynamic data) {
+        final Map<String, dynamic>? msg = _decode(data);
+        if (msg == null) return;
+        final _Peer? p = peer;
+        if (p == null) {
+          if (msg['type'] != 'hello') return;
+          final int? cam = _assignCam(msg['want']);
+          if (cam == null) {
+            _send(ws, <String, dynamic>{'type': 'full'});
+            ws.close(WebSocketStatus.policyViolation);
+            return;
+          }
+          helloTimeout.cancel();
+          final _Peer created = _Peer(ws, cam, _cleanName(msg['name'], 'CAM $cam'));
+          peer = created;
+          _peers[cam] = created;
+          _send(ws, <String, dynamic>{'type': 'welcome', 'cam': cam, 'max': maxDevices});
+          _publishRoster();
+          return;
+        }
+        _onHostMessage(p, msg);
+      },
+      onDone: dropped,
+      onError: (Object _) => dropped(),
+      cancelOnError: true,
+    );
+  }
+
+  int? _assignCam(dynamic want) {
+    if (want is int && want >= 2 && want <= _limit && !_peers.containsKey(want)) {
+      return want;
+    }
+    for (int c = 2; c <= _limit; c++) {
+      if (!_peers.containsKey(c)) return c;
+    }
+    return null;
+  }
+
+  void _onHostMessage(_Peer p, Map<String, dynamic> m) {
+    switch (m['type']) {
+      case 'hello':
+        p.name = _cleanName(m['name'], 'CAM ${p.cam}');
+        _publishRoster();
+        break;
+      case 'ping':
+        _send(p.ws, <String, dynamic>{'type': 'pong', 't0': m['t0'], 'th': _nowMs()});
+        break;
+      case 'sync':
+        final SyncEvent? ev = SyncEvent.fromJson(m, cam: p.cam);
+        if (ev == null) return;
+        _emit(_eventsCtl, ev);
+        _broadcast(ev.toJson(), exceptCam: p.cam);
+        break;
+    }
+  }
+
+  void _publishRoster() {
+    final List<CamInfo> list = <CamInfo>[CamInfo(1, _name, true)];
+    final List<int> keys = _peers.keys.toList()..sort();
+    for (final int k in keys) {
+      list.add(CamInfo(k, _peers[k]!.name, false));
+    }
+    _setRoster(list);
+    _broadcast(<String, dynamic>{
+      'type': 'roster',
+      'devices': list.map((CamInfo c) => c.toJson()).toList(),
+    });
+  }
+
+  void _broadcast(Map<String, dynamic> msg, {int? exceptCam}) {
+    final String text = jsonEncode(msg);
+    for (final _Peer p in _peers.values.toList()) {
+      if (p.cam == exceptCam) continue;
+      try {
+        p.ws.add(text);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> join(String hostIp, {String name = 'Cam', int? preferredCam}) async {
+    await stop();
+    _stopping = false;
+    _fatal = false;
+    _role = SyncRole.join;
+    _name = _cleanName(name, 'Cam');
+    _hostIp = hostIp.trim();
+    _wantCam = preferredCam;
+    _offsetMs = 0;
+    await _connect();
+  }
+
+  Future<void> _connect() async {
+    final String? ip = _hostIp;
+    if (ip == null || ip.isEmpty || _stopping || _fatal || _role != SyncRole.join) return;
+    if (_status != SyncStatus.reconnecting) {
+      _setStatus(SyncStatus.connecting, 'Connecting to $ip:$port ...');
+    }
+    try {
+      final WebSocket ws =
+          await WebSocket.connect('ws://$ip:$port').timeout(const Duration(seconds: 5));
+      if (_stopping) {
+        await ws.close();
         return;
       }
-      final ws = await WebSocketTransformer.upgrade(req);
-      int cam = 2;
-      while (_peers.containsKey(cam)) cam++;
-      _peers[cam] = ws;
-      ws.add(jsonEncode({'type': 'welcome', 'cam': cam}));
-      _setStatus('HOSTING on $defaultHotspotIp:$port ($deviceCount/10)');
-      ws.listen((data) {
-        final m = jsonDecode(data as String) as Map<String, dynamic>;
-        final ev = SyncEvent.fromJson(m, cam: cam);
-        if (ev != null) {
-          _eventsCtl.add(ev);
-          for (final p in _peers.entries) {
-            if (p.key != cam) p.value.add(jsonEncode(ev.toJson()));
+      ws.pingInterval = const Duration(seconds: 5);
+      _socket = ws;
+      _send(ws, <String, dynamic>{'type': 'hello', 'name': _name, 'want': _wantCam});
+      ws.listen(
+        _onClientMessage,
+        onDone: () => _onClientClosed(ws),
+        onError: (Object _) => _onClientClosed(ws),
+        cancelOnError: true,
+      );
+      _startPing();
+    } catch (_) {
+      _socket = null;
+      _setStatus(SyncStatus.error, 'Cannot reach $ip:$port (same Wi-Fi / hotspot?)');
+      _retryTimer?.cancel();
+      _retryTimer = Timer(const Duration(seconds: 3), _connect);
+    }
+  }
+
+  void _onClientMessage(dynamic data) {
+    final Map<String, dynamic>? m = _decode(data);
+    if (m == null) return;
+    switch (m['type']) {
+      case 'welcome':
+        final dynamic c = m['cam'];
+        if (c is int) {
+          _cam = c;
+          _setStatus(SyncStatus.connected, 'Connected as CAM $c');
+        }
+        break;
+      case 'full':
+        _fatal = true;
+        _setStatus(SyncStatus.error, 'Session full (host limit reached)');
+        break;
+      case 'roster':
+        final dynamic d = m['devices'];
+        if (d is List) {
+          final List<CamInfo> list = <CamInfo>[];
+          for (final dynamic e in d) {
+            if (e is Map && e['cam'] is int) {
+              list.add(CamInfo(e['cam'] as int, _cleanName(e['name'], 'CAM ${e['cam']}'),
+                  e['host'] == true));
+            }
+          }
+          _setRoster(list);
+        }
+        break;
+      case 'pong':
+        final dynamic t0 = m['t0'];
+        final dynamic th = m['th'];
+        if (t0 is int && th is int) {
+          final int rtt = _nowMs() - t0;
+          if (rtt <= _bestRtt + 5) {
+            if (rtt < _bestRtt) _bestRtt = rtt;
+            _offsetMs = th - (t0 + rtt ~/ 2);
           }
         }
-      }, onDone: () {
-        _peers.remove(cam);
-        _setStatus('HOSTING ($deviceCount/10)');
-      });
-    });
-    _setStatus('HOSTING on $defaultHotspotIp:$port (1/10)');
-    return '$defaultHotspotIp:$port';
-  }
-
-  Future<void> join(String ip) async {
-    await stop();
-    _role = SyncRole.join;
-    _setStatus('Connecting to $ip:$port...');
-    try {
-      _socket = await WebSocket.connect('ws://${ip.trim()}:$port').timeout(const Duration(seconds: 5));
-      _socket!.listen((data) {
-        final m = jsonDecode(data as String) as Map<String, dynamic>;
-        if (m['type'] == 'welcome') {
-          _cam = m['cam'] as int;
-          _setStatus('Connected as CAM $_cam');
-        } else {
-          final ev = SyncEvent.fromJson(m);
-          if (ev != null) _eventsCtl.add(ev);
-        }
-      }, onDone: () => _setStatus('Disconnected'));
-    } catch (_) {
-      _setStatus('Failed to connect to $ip');
+        break;
+      case 'sync':
+        final SyncEvent? ev = SyncEvent.fromJson(m);
+        if (ev != null) _emit(_eventsCtl, ev);
+        break;
     }
   }
 
-  void trigger(SyncEventType type) {
-    final ev = SyncEvent(type: type, cam: _cam, ts: DateTime.now().millisecondsSinceEpoch);
-    final msg = jsonEncode(ev.toJson());
+  void _onClientClosed(WebSocket ws) {
+    if (_socket == ws) _socket = null;
+    _pingTimer?.cancel();
+    if (_stopping || _fatal || _role != SyncRole.join) return;
+    _cam = 0;
+    _setStatus(SyncStatus.reconnecting, 'Connection lost - reconnecting to $_hostIp ...');
+    _retryTimer?.cancel();
+    _retryTimer = Timer(const Duration(seconds: 3), _connect);
+  }
+
+  void _startPing() {
+    _pingTimer?.cancel();
+    _pingCount = 0;
+    _bestRtt = 1 << 30;
+    _sendPing();
+    _pingTimer = Timer.periodic(const Duration(seconds: 2), (Timer t) => _sendPing());
+  }
+
+  void _sendPing() {
+    _pingCount++;
+    if (_pingCount % 20 == 0) _bestRtt = 1 << 30;
+    _send(_socket, <String, dynamic>{'type': 'ping', 't0': _nowMs()});
+  }
+
+  SyncEvent? trigger(SyncEventType type, {Map<String, dynamic>? data}) {
+    if (!isActive) return null;
+    final SyncEvent ev = SyncEvent(
+      type: type,
+      cam: _cam,
+      ts: _nowMs() + _offsetMs,
+      seq: ++_seq,
+      data: data ?? const <String, dynamic>{},
+    );
     if (_role == SyncRole.host) {
-      for (final ws in _peers.values) ws.add(msg);
+      _broadcast(ev.toJson());
     } else {
-      _socket?.add(msg);
+      _send(_socket, ev.toJson());
     }
-    _eventsCtl.add(ev);
+    _emit(_eventsCtl, ev);
+    return ev;
   }
 
   Future<void> stop() async {
-    await _socket?.close();
+    _stopping = true;
+    _fatal = false;
+    _pingTimer?.cancel();
+    _retryTimer?.cancel();
+    final WebSocket? s = _socket;
     _socket = null;
-    for (final ws in _peers.values) await ws.close();
-    _peers.clear();
-    await _server?.close(force: true);
+    final HttpServer? srv = _server;
     _server = null;
+    final List<_Peer> peers = _peers.values.toList();
+    _peers.clear();
+    try { await s?.close(); } catch (_) {}
+    for (final _Peer p in peers) {
+      try { await p.ws.close(); } catch (_) {}
+    }
+    try { await srv?.close(force: true); } catch (_) {}
     _role = null;
     _cam = 0;
-    _setStatus('Stopped');
-  }
-
-  void _setStatus(String s) {
-    statusMessage = s;
-    if (!_statusCtl.isClosed) _statusCtl.add(s);
+    _offsetMs = 0;
+    _setRoster(const <CamInfo>[]);
+    _setStatus(SyncStatus.idle, '');
   }
 
   Future<void> dispose() async {
     await stop();
     await _eventsCtl.close();
+    await _rosterCtl.close();
     await _statusCtl.close();
+  }
+
+  void _setStatus(SyncStatus s, String msg) {
+    _status = s;
+    _statusMessage = msg;
+    _emit(_statusCtl, s);
+  }
+
+  void _setRoster(List<CamInfo> list) {
+    _roster = list;
+    _emit(_rosterCtl, list);
+  }
+
+  void _emit<T>(StreamController<T> c, T v) {
+    if (!c.isClosed) c.add(v);
+  }
+
+  void _send(WebSocket? ws, Map<String, dynamic> m) {
+    try { ws?.add(jsonEncode(m)); } catch (_) {}
+  }
+
+  Map<String, dynamic>? _decode(dynamic data) {
+    if (data is! String) return null;
+    try {
+      final dynamic d = jsonDecode(data);
+      if (d is Map) return Map<String, dynamic>.from(d);
+    } catch (_) {}
+    return null;
+  }
+
+  String _cleanName(dynamic n, String fallback) {
+    if (n is! String) return fallback;
+    final String t = n.trim();
+    if (t.isEmpty) return fallback;
+    return t.length > 24 ? t.substring(0, 24) : t;
   }
 }
