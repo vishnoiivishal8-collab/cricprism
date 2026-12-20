@@ -21,7 +21,7 @@ import 'dart:io';
 
 enum SyncRole { host, join }
 
-enum SyncEventType { release, impact, highlight }
+enum SyncEventType { release, impact, highlight, angle }
 
 enum SyncStatus { idle, hosting, connecting, connected, reconnecting, error }
 
@@ -111,6 +111,10 @@ class MultiCamSync {
   bool _stopping = false;
   bool _fatal = false;
   int _limit = maxDevices;
+  int _session = 0;
+  int _fails = 0;
+  Timer? _welcomeTimer;
+  List<String> _hostAddrs = const <String>[];
   List<CamInfo> _roster = const <CamInfo>[];
 
   // host side
@@ -140,6 +144,7 @@ class MultiCamSync {
   int get deviceCount => _roster.length;
 
   int get limit => _limit;
+  List<String> get hostAddresses => _hostAddrs;
 
   /// Estimated (host clock - local clock) in ms. 0 on the host.
   int get clockOffsetMs => _offsetMs;
@@ -172,6 +177,41 @@ class MultiCamSync {
     return out;
   }
 
+  /// Cleans user input ("http://192.168.43.1:8765 " -> "192.168.43.1"). Null if not an IPv4 address.
+  static String? parseHost(String raw) {
+    String s = raw.trim().toLowerCase();
+    s = s.replaceFirst(RegExp(r'^[a-z]+://'), '');
+    final int slash = s.indexOf('/');
+    if (slash >= 0) s = s.substring(0, slash);
+    final int colon = s.indexOf(':');
+    if (colon >= 0) s = s.substring(0, colon);
+    final Match? m = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(s);
+    if (m == null) return null;
+    for (int i = 1; i <= 4; i++) {
+      if (int.parse(m.group(i)!) > 255) return null;
+    }
+    return s;
+  }
+
+  /// Returns a human hint when this phone is not on the same /24 network as the host.
+  static Future<String?> subnetHint(String host) async {
+    final List<String> mine = await localAddresses();
+    if (mine.isEmpty) return 'No Wi-Fi / hotspot connection found on this phone.';
+    final List<String> hp = host.split('.');
+    if (hp.length != 4) return null;
+    for (final String a in mine) {
+      final List<String> p = a.split('.');
+      if (p.length == 4 && p[0] == hp[0] && p[1] == hp[1] && p[2] == hp[2]) return null;
+    }
+    return "This phone is on ${mine.first} but the host is $host - join the host phone's hotspot / same Wi-Fi.";
+  }
+
+  Future<void> _safeClose(WebSocket ws) async {
+    try {
+      await ws.close().timeout(const Duration(seconds: 1));
+    } catch (_) {}
+  }
+
   // ---------------------------------------------------------------- HOST
 
   /// Starts the server (this device becomes CAM 1). Returns "ip:port" to show to the other phones.
@@ -183,6 +223,7 @@ class MultiCamSync {
     _cam = 1;
     _name = _cleanName(name, 'Host');
     _offsetMs = 0;
+    _session++;
     try {
       final HttpServer server = await HttpServer.bind(InternetAddress.anyIPv4, port);
       _server = server;
@@ -198,6 +239,7 @@ class MultiCamSync {
     }
     _publishRoster();
     final List<String> ips = await localAddresses();
+    _hostAddrs = ips.map((String a) => '$a:$port').toList();
     final String addr = ips.isEmpty ? 'port $port' : '${ips.first}:$port';
     _setStatus(SyncStatus.hosting, 'Hosting on $addr');
     return addr;
@@ -324,11 +366,18 @@ class MultiCamSync {
   /// otherwise the host assigns the first free CAM number.
   Future<void> join(String hostIp, {String name = 'Cam', int? preferredCam}) async {
     await stop();
+    final String? host = parseHost(hostIp);
+    if (host == null) {
+      _setStatus(SyncStatus.error, 'Enter the host IP like 192.168.43.1');
+      return;
+    }
+    _session++;
+    _fails = 0;
     _stopping = false;
     _fatal = false;
     _role = SyncRole.join;
     _name = _cleanName(name, 'Cam');
-    _hostIp = hostIp.trim();
+    _hostIp = host;
     _wantCam = preferredCam;
     _offsetMs = 0;
     await _connect();
@@ -336,6 +385,7 @@ class MultiCamSync {
 
   Future<void> _connect() async {
     final String? ip = _hostIp;
+    final int sid = _session;
     if (ip == null || ip.isEmpty || _stopping || _fatal || _role != SyncRole.join) return;
     if (_status != SyncStatus.reconnecting) {
       _setStatus(SyncStatus.connecting, 'Connecting to $ip:$port ...');
@@ -343,8 +393,8 @@ class MultiCamSync {
     try {
       final WebSocket ws =
           await WebSocket.connect('ws://$ip:$port').timeout(const Duration(seconds: 5));
-      if (_stopping) {
-        await ws.close();
+      if (_stopping || sid != _session) {
+        unawaited(_safeClose(ws));
         return;
       }
       ws.pingInterval = const Duration(seconds: 5);
@@ -352,17 +402,37 @@ class MultiCamSync {
       _send(ws, <String, dynamic>{'type': 'hello', 'name': _name, 'want': _wantCam});
       ws.listen(
         _onClientMessage,
-        onDone: () => _onClientClosed(ws),
-        onError: (Object _) => _onClientClosed(ws),
+        onDone: () => _onClientClosed(ws, sid),
+        onError: (Object _) => _onClientClosed(ws, sid),
         cancelOnError: true,
       );
+      // The host must answer with "welcome" quickly, otherwise treat it as a dead link.
+      _welcomeTimer?.cancel();
+      _welcomeTimer = Timer(const Duration(seconds: 4), () {
+        if (sid == _session && _status != SyncStatus.connected) unawaited(_safeClose(ws));
+      });
       _startPing();
     } catch (_) {
+      if (_stopping || sid != _session) return;
       _socket = null;
-      _setStatus(SyncStatus.error, 'Cannot reach $ip:$port (same Wi-Fi / hotspot?)');
-      _retryTimer?.cancel();
-      _retryTimer = Timer(const Duration(seconds: 3), _connect);
+      await _failed(sid, 'Cannot reach $ip:$port.');
     }
+  }
+
+  /// Counts a failed attempt; after 5 failures falls back to single-phone mode.
+  Future<void> _failed(int sid, String what) async {
+    _fails++;
+    final String? ip = _hostIp;
+    final String? hint = ip == null ? null : await subnetHint(ip);
+    if (_stopping || sid != _session) return;
+    if (_fails >= 5) {
+      await stop();
+      _setStatus(SyncStatus.idle, 'Host unreachable - single-phone mode. ${hint ?? ''}'.trim());
+      return;
+    }
+    _setStatus(SyncStatus.error, '$what ${hint ?? 'Same Wi-Fi / hotspot?'} (try $_fails/5)');
+    _retryTimer?.cancel();
+    _retryTimer = Timer(const Duration(seconds: 3), _connect);
   }
 
   void _onClientMessage(dynamic data) {
@@ -372,6 +442,8 @@ class MultiCamSync {
       case 'welcome':
         final dynamic c = m['cam'];
         if (c is int) {
+          _fails = 0;
+          _welcomeTimer?.cancel();
           _cam = c;
           _setStatus(SyncStatus.connected, 'Connected as CAM $c');
         }
@@ -411,14 +483,14 @@ class MultiCamSync {
     }
   }
 
-  void _onClientClosed(WebSocket ws) {
+  void _onClientClosed(WebSocket ws, int sid) {
     if (_socket == ws) _socket = null;
     _pingTimer?.cancel();
-    if (_stopping || _fatal || _role != SyncRole.join) return;
+    _welcomeTimer?.cancel();
+    if (_stopping || _fatal || sid != _session || _role != SyncRole.join) return;
     _cam = 0;
-    _setStatus(SyncStatus.reconnecting, 'Connection lost - reconnecting to $_hostIp ...');
-    _retryTimer?.cancel();
-    _retryTimer = Timer(const Duration(seconds: 3), _connect);
+    _setRoster(const <CamInfo>[]);
+    unawaited(_failed(sid, 'Connection lost.'));
   }
 
   void _startPing() {
@@ -462,28 +534,30 @@ class MultiCamSync {
   Future<void> stop() async {
     _stopping = true;
     _fatal = false;
+    _session++;
     _pingTimer?.cancel();
     _retryTimer?.cancel();
+    _welcomeTimer?.cancel();
     final WebSocket? s = _socket;
     _socket = null;
     final HttpServer? srv = _server;
     _server = null;
     final List<_Peer> peers = _peers.values.toList();
     _peers.clear();
-    try {
-      await s?.close();
-    } catch (_) {}
+    // Never await a close handshake with a dead peer: it can hang the UI.
+    if (s != null) unawaited(_safeClose(s));
     for (final _Peer p in peers) {
+      unawaited(_safeClose(p.ws));
+    }
+    if (srv != null) {
       try {
-        await p.ws.close();
+        await srv.close(force: true).timeout(const Duration(seconds: 2));
       } catch (_) {}
     }
-    try {
-      await srv?.close(force: true);
-    } catch (_) {}
     _role = null;
     _cam = 0;
     _offsetMs = 0;
+    _hostAddrs = const <String>[];
     _setRoster(const <CamInfo>[]);
     _setStatus(SyncStatus.idle, '');
   }

@@ -350,36 +350,104 @@ Widget roleDropdown(String value, ValueChanged<String> onChanged) {
 
 class _Hit {
   final double t;
+  final double x;
   final double y;
-  const _Hit(this.t, this.y);
+  final int color;
+  const _Hit(this.t, this.x, this.y, this.color);
 }
 
+enum RadarState { warmup, armed, tracking, shake, rejected, locked }
+
+/// Optical ball radar: luma frame-difference + YUV420 chroma colour gate +
+/// blob-size gate + track-shape gate. Box coordinates are SCREEN fractions and
+/// are mapped through the BoxFit.cover crop so the on-screen corridor matches
+/// the analysed frame region.
 class MotionRadar {
   static const int gw = 64;
   static const int gh = 36;
-  // Calibration box (fractions of the screen) - shared with CalibrationPainter.
   static const double boxL = 0.34;
   static const double boxR = 0.66;
   static const double boxT = 0.14;
   static const double boxB = 0.72;
+  static const int cRed = 1;
+  static const int cNeon = 2;
+  static const int cWhite = 4;
+  static const int warmFrames = 10;
 
   double pitchM = 20.12;
   int threshold = 48;
+  int colorMask = cRed | cNeon | cWhite;
+  double screenAspect = 16 / 9;
 
-  List<int> _prev = <int>[];
+  RadarState state = RadarState.warmup;
+  String reason = '';
+  String colorName = '';
+  double confidence = 0;
+  bool lumaOnly = false;
+
+  final List<int> _bufA = List<int>.filled(gw * gh, 0);
+  final List<int> _bufB = List<int>.filled(gw * gh, 0);
+  bool _flip = false;
+  bool _hasPrev = false;
   final List<_Hit> _track = <_Hit>[];
   final Stopwatch _sw = Stopwatch()..start();
   int _lastHitUs = 0;
   int _coolUntilUs = 0;
+  int _showUntilUs = 0;
+  int _warm = 0;
+  int _outliers = 0;
 
   int get trackLen => _track.length;
 
-  void reset() {
-    _track.clear();
-    _prev = <int>[];
+  String get maskName {
+    if (colorMask == (cRed | cNeon | cWhite)) return 'ANY BALL';
+    final List<String> n = <String>[];
+    if ((colorMask & cRed) != 0) n.add('RED');
+    if ((colorMask & cNeon) != 0) n.add('NEON');
+    if ((colorMask & cWhite) != 0) n.add('WHITE');
+    return n.isEmpty ? 'NO COLOUR' : n.join('+');
   }
 
-  /// Feed one camera frame. Returns a speed in km/h when a delivery was measured.
+  String get statusText {
+    switch (state) {
+      case RadarState.warmup:
+        return 'RADAR WARMING UP';
+      case RadarState.armed:
+        return lumaOnly ? 'ARMED · LUMA ONLY' : 'ARMED · $maskName';
+      case RadarState.tracking:
+        return 'TRACKING $colorName · ${_track.length} PTS';
+      case RadarState.shake:
+        return 'SHAKE · HOLD STEADY';
+      case RadarState.rejected:
+        return 'REJECTED · $reason';
+      case RadarState.locked:
+        return 'LOCKED';
+    }
+  }
+
+  void reset() {
+    _track.clear();
+    _hasPrev = false;
+    _warm = 0;
+    _outliers = 0;
+    if (state != RadarState.locked) state = RadarState.warmup;
+  }
+
+  /// YUV -> ball colour mask. u/v are 0..255 (128 = neutral).
+  int _classify(int y, int u, int v) {
+    final int du = u - 128;
+    final int dv = v - 128;
+    int m = 0;
+    // Red cricket ball: strongly toward Cr. Skin tones sit at dv ~ 15..35 so they fail dv >= 40.
+    if (dv >= 40 && dv >= 1.7 * (du < 0 ? -du : 0) && y >= 25 && y <= 210) m |= cRed;
+    // Neon yellow-green: very low Cb, bright. Sunlit grass (du ~ -55) fails du <= -68.
+    if (du <= -68 && dv >= -28 && dv <= 40 && y >= 120) m |= cNeon;
+    // White: bright and achromatic.
+    if (y >= 215 && du.abs() <= 12 && dv.abs() <= 12) m |= cWhite;
+    return m;
+  }
+
+  /// Feed one camera frame. Returns km/h when a delivery has been measured.
   double? process(CameraImage img) {
     if (img.planes.isEmpty) return null;
     final p = img.planes[0];
@@ -390,101 +458,250 @@ class MotionRadar {
     if (w <= 0 || h <= 0 || bpr <= 0) return null;
     final int nowUs = _sw.elapsedMicroseconds;
 
-    final List<int> cur = List<int>.filled(gw * gh, 0);
-    for (int gy = 0; gy < gh; gy++) {
-      final int y = ((gy + 0.5) * h / gh).floor();
-      for (int gx = 0; gx < gw; gx++) {
-        final int x = ((gx + 0.5) * w / gw).floor();
-        final int idx = y * bpr + x;
-        cur[gy * gw + gx] = idx < bytes.length ? bytes[idx] : 0;
-      }
-    }
-    final List<int> prev = _prev;
-    _prev = cur;
-    if (prev.length != cur.length) return null;
-    if (nowUs < _coolUntilUs) return null;
+    final List<int> cur = _flip ? _bufA : _bufB;
+    final List<int> prev = _flip ? _bufB : _bufA;
+    _flip = !_flip;
 
-    final bool hasUV = img.planes.length >= 3;
-    final uPlane = hasUV ? img.planes[1] : null;
-    final vPlane = hasUV ? img.planes[2] : null;
-    final int uvPixStride = uPlane?.bytesPerPixel ?? 1;
-
-    int total = 0;
-    int inBox = 0;
-    double sumY = 0;
+    // Luma grid: mean of 4 samples per cell (suppresses sensor noise).
+    final double cw = w / gw;
+    final double chh = h / gh;
+    final double ox = max(1.0, cw / 4);
+    final double oy = max(1.0, chh / 4);
     for (int gy = 0; gy < gh; gy++) {
-      final double ny = (gy + 0.5) / gh;
-      final int yPx = ((gy + 0.5) * h / gh).floor();
+      final double cy = (gy + 0.5) * chh;
       for (int gx = 0; gx < gw; gx++) {
-        final int i = gy * gw + gx;
-        if ((cur[i] - prev[i]).abs() > threshold) {
-          total++;
-          final double nx = (gx + 0.5) / gw;
-          if (nx >= boxL && nx <= boxR && ny >= boxT && ny <= boxB) {
-            bool isBallColor = true;
-            if (hasUV && uPlane != null && vPlane != null) {
-              final int xPx = ((gx + 0.5) * w / gw).floor();
-              final int uvIdx = (yPx >> 1) * uPlane.bytesPerRow + (xPx >> 1) * uvPixStride;
-              if (uvIdx >= 0 && uvIdx < uPlane.bytes.length && uvIdx < vPlane.bytes.length) {
-                final int yVal = cur[i];
-                final int u = uPlane.bytes[uvIdx];
-                final int v = vPlane.bytes[uvIdx];
-                final bool isRed = v > 152 && u < 126;
-                final bool isGreen = v < 110 && u < 126;
-                final bool isWhite = yVal > 205 && (u - 128).abs() < 15 && (v - 128).abs() < 15;
-                isBallColor = isRed || isGreen || isWhite;
-              }
-            }
-            if (isBallColor) {
-              inBox++;
-              sumY += ny;
-            }
+        final double cx = (gx + 0.5) * cw;
+        int sum = 0;
+        int cnt = 0;
+        for (int k = 0; k < 4; k++) {
+          final int px = clampI((cx + ((k & 1) == 0 ? -ox : ox)).floor(), 0, w - 1);
+          final int py = clampI((cy + ((k & 2) == 0 ? -oy : oy)).floor(), 0, h - 1);
+          final int idx = py * bpr + px;
+          if (idx < bytes.length) {
+            sum += bytes[idx];
+            cnt++;
           }
         }
+        cur[gy * gw + gx] = cnt == 0 ? 0 : sum ~/ cnt;
       }
     }
-    // Whole-frame change = camera shake / exposure flicker: discard.
-    if (total > gw * gh * 0.14) {
-      _track.clear();
+    final bool hadPrev = _hasPrev;
+    _hasPrev = true;
+    if (!hadPrev) return null;
+    if (_warm < warmFrames) {
+      _warm++;
+      state = RadarState.warmup;
       return null;
     }
-    if (inBox >= 3 && inBox <= 22) {
-      _track.add(_Hit(nowUs / 1000000.0, sumY / inBox));
+    if (nowUs < _coolUntilUs) return null;
+
+    // Chroma planes (Android YUV_420_888): plane1 = U, plane2 = V, each with its own strides.
+    final bool hasUV = img.planes.length >= 3;
+    final up = hasUV ? img.planes[1] : null;
+    final vp = hasUV ? img.planes[2] : null;
+    final int uPix = up == null ? 1 : (up.bytesPerPixel ?? (up.bytesPerRow >= w ? 2 : 1));
+    final int vPix = vp == null ? 1 : (vp.bytesPerPixel ?? (vp.bytesPerRow >= w ? 2 : 1));
+    lumaOnly = !hasUV;
+    final int thr = hasUV ? threshold : threshold + 16;
+
+    // Map frame fractions to screen fractions through the BoxFit.cover crop.
+    final double fa = w / h;
+    final double visX = fa > screenAspect ? screenAspect / fa : 1.0;
+    final double visY = fa < screenAspect ? fa / screenAspect : 1.0;
+
+    int total = 0;
+    int boxChanged = 0;
+    int n = 0;
+    double sumX = 0;
+    double sumY = 0;
+    int minGx = gw;
+    int maxGx = -1;
+    int minGy = gh;
+    int maxGy = -1;
+    int vR = 0;
+    int vN = 0;
+    int vW = 0;
+    for (int gy = 0; gy < gh; gy++) {
+      final double sy = 0.5 + ((gy + 0.5) / gh - 0.5) / visY;
+      for (int gx = 0; gx < gw; gx++) {
+        final int i = gy * gw + gx;
+        if ((cur[i] - prev[i]).abs() <= thr) continue;
+        total++;
+        final double sx = 0.5 + ((gx + 0.5) / gw - 0.5) / visX;
+        if (sx < boxL || sx > boxR || sy < boxT || sy > boxB) continue;
+        boxChanged++;
+        int c = cRed | cNeon | cWhite;
+        if (hasUV && up != null && vp != null) {
+          final int px = ((gx + 0.5) * cw).floor();
+          final int py = ((gy + 0.5) * chh).floor();
+          final int ui = (py >> 1) * up.bytesPerRow + (px >> 1) * uPix;
+          final int vi = (py >> 1) * vp.bytesPerRow + (px >> 1) * vPix;
+          if (ui < 0 || vi < 0 || ui >= up.bytes.length || vi >= vp.bytes.length) continue;
+          c = _classify(cur[i], up.bytes[ui], vp.bytes[vi]);
+        }
+        c &= colorMask;
+        if (c == 0) continue;
+        n++;
+        sumX += sx;
+        sumY += sy;
+        if (gx < minGx) minGx = gx;
+        if (gx > maxGx) maxGx = gx;
+        if (gy < minGy) minGy = gy;
+        if (gy > maxGy) maxGy = gy;
+        if ((c & cRed) != 0) vR++;
+        if ((c & cNeon) != 0) vN++;
+        if ((c & cWhite) != 0) vW++;
+      }
+    }
+
+    // Whole-scene change = camera shake / big body movement / exposure flicker.
+    if (total > gw * gh * 0.08) {
+      _track.clear();
+      state = RadarState.shake;
+      reason = 'SHAKE';
+      _showUntilUs = nowUs + 600000;
+      return null;
+    }
+
+    final bool blobOk = n >= 2 && n <= 16 && (maxGx - minGx) <= 7 && (maxGy - minGy) <= 7;
+    if (blobOk) {
+      int dom = cRed;
+      int best = vR;
+      if (vN > best) {
+        dom = cNeon;
+        best = vN;
+      }
+      if (vW > best) dom = cWhite;
+      final _Hit hit = _Hit(nowUs / 1000000.0, sumX / n, sumY / n, dom);
+      if (_track.isNotEmpty) {
+        final _Hit last = _track.last;
+        if (hit.t - last.t > 0.16) {
+          final double? r = _evaluate(nowUs);
+          _track.clear();
+          if (r != null) {
+            _coolUntilUs = nowUs + 1800000;
+            return r;
+          }
+        } else if ((hit.y - last.y).abs() > 0.30 || (hit.x - last.x).abs() > 0.20) {
+          _outliers++;
+          if (_outliers > 2) {
+            _track.clear();
+            _outliers = 0;
+          }
+          return null;
+        }
+      }
+      _outliers = 0;
+      if (_track.isNotEmpty && hit.t - _track.first.t > 1.8) {
+        _track.clear();
+        reason = 'TOO SLOW / TOO LONG';
+        state = RadarState.rejected;
+        _showUntilUs = nowUs + 900000;
+        return null;
+      }
+      _track.add(hit);
       _lastHitUs = nowUs;
+      colorName = dom == cRed ? 'RED' : (dom == cNeon ? 'NEON' : 'WHITE');
+      state = RadarState.tracking;
       return null;
     }
-    if (_track.isNotEmpty && nowUs - _lastHitUs > 220000) {
-      final double? r = _finalize();
-      _track.clear();
-      if (r != null) _coolUntilUs = nowUs + 1500000;
-      return r;
+
+    if (_track.isEmpty && boxChanged >= 3) {
+      reason = n == 0 ? 'NOT BALL COLOUR' : 'OBJECT TOO BIG';
+      state = RadarState.rejected;
+      _showUntilUs = nowUs + 700000;
     }
+    if (_track.isNotEmpty && nowUs - _lastHitUs > 200000) {
+      final double? r = _evaluate(nowUs);
+      _track.clear();
+      if (r != null) {
+        _coolUntilUs = nowUs + 1800000;
+        return r;
+      }
+      return null;
+    }
+    if (_track.isEmpty && nowUs > _showUntilUs) state = RadarState.armed;
     return null;
   }
 
-  double? _finalize() {
+  void _reject(String why, int nowUs) {
+    reason = why;
+    state = RadarState.rejected;
+    _showUntilUs = nowUs + 1200000;
+  }
+
+  double? _evaluate(int nowUs) {
     final int n = _track.length;
-    if (n < 5) return null;
-    if ((_track.last.y - _track.first.y).abs() < 0.14) return null;
+    if (n < 3) return null;
+    if (n < 5) {
+      _reject('TRACK TOO SHORT', nowUs);
+      return null;
+    }
     final double t0 = _track.first.t;
+    final double dyTotal = _track.last.y - _track.first.y;
+    final double span = dyTotal.abs();
+    if (span < 0.18) {
+      _reject('PATH TOO SHORT', nowUs);
+      return null;
+    }
+    double minX = 1, maxX = 0;
+    int agree = 0;
+    int rr = 0, rn = 0, rw = 0;
     double sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
-    for (final _Hit h in _track) {
+    for (int i = 0; i < n; i++) {
+      final _Hit h = _track[i];
       final double x = h.t - t0;
       sx += x;
       sy += h.y;
       sxx += x * x;
       sxy += x * h.y;
       syy += h.y * h.y;
+      if (h.x < minX) minX = h.x;
+      if (h.x > maxX) maxX = h.x;
+      if (h.color == cRed) rr++;
+      if (h.color == cNeon) rn++;
+      if (h.color == cWhite) rw++;
+      if (i > 0 && (h.y - _track[i - 1].y) * dyTotal >= 0) agree++;
+    }
+    if (agree < (n - 1) * 0.8) {
+      _reject('ERRATIC MOTION', nowUs);
+      return null;
+    }
+    if (maxX - minX > 0.22) {
+      _reject('MOVING SIDEWAYS', nowUs);
+      return null;
     }
     final double den = n * sxx - sx * sx;
     final double varY = n * syy - sy * sy;
     if (den.abs() < 1e-9 || varY <= 1e-9) return null;
     final double slope = (n * sxy - sx * sy) / den;
     final double r = (n * sxy - sx * sy) / sqrt(den * varY);
-    final double span = (_track.last.y - _track.first.y).abs();
-    if (span < 0.18 || r.abs() < 0.8) return null;
+    if (r.abs() < 0.85) {
+      _reject('NOT A STRAIGHT PATH', nowUs);
+      return null;
+    }
     final double kmh = slope.abs() / (boxB - boxT) * pitchM * 3.6;
-    if (kmh < 20 || kmh > 175) return null;
+    if (kmh < 20) {
+      _reject('TOO SLOW', nowUs);
+      return null;
+    }
+    if (kmh > 175) {
+      _reject('TOO FAST (NOISE)', nowUs);
+      return null;
+    }
+    final int top = max(rr, max(rn, rw));
+    final double colorRatio = top / n;
+    final double conf = (0.4 * clampD((r.abs() - 0.85) / 0.14, 0, 1) +
+            0.3 * clampD(n / 10.0, 0, 1) +
+            0.3 * clampD(span / 0.5, 0, 1)) *
+        (0.7 + 0.3 * colorRatio);
+    if (conf < 0.45) {
+      _reject('LOW CONFIDENCE', nowUs);
+      return null;
+    }
+    confidence = conf;
+    colorName = top == rr ? 'RED' : (top == rn ? 'NEON' : 'WHITE');
+    state = RadarState.locked;
     return (kmh * 10).round() / 10;
   }
 }
@@ -584,9 +801,12 @@ class BallOutcome {
   final int runs;
   final bool wicket;
   final bool wide;
-  const BallOutcome({this.runs = 0, this.wicket = false, this.wide = false});
+  final bool noBall;
+  const BallOutcome(
+      {this.runs = 0, this.wicket = false, this.wide = false, this.noBall = false});
   static const BallOutcome wicketBall = BallOutcome(wicket: true);
   static const BallOutcome wideBall = BallOutcome(wide: true);
+  static const BallOutcome noBallDelivery = BallOutcome(noBall: true);
 }
 
 class CoachResult {
@@ -1048,6 +1268,57 @@ class DrsEngine {
 // ============================================================================
 //  Scoring models
 // ============================================================================
+
+/// One team: 11 players in batting order, Captain / Keeper / Bowler flags.
+class Squad {
+  String name;
+  final List<String> players;
+  final List<bool> bowler;
+  int cap;
+  int wk;
+  Squad(this.name, List<String> p,
+      {this.cap = 0, this.wk = 1, List<int> bowlers = const <int>[]})
+      : players = List<String>.of(p),
+        bowler = List<bool>.generate(p.length, (int i) => bowlers.contains(i));
+
+  String tag(int i) {
+    final bool c = cap == i;
+    final bool w = wk == i;
+    if (c && w) return ' (C/WK)';
+    if (c) return ' (C)';
+    if (w) return ' (WK)';
+    return '';
+  }
+
+  String label(int i) => '${players[i]}${tag(i)}';
+
+  /// Indices of the bowling attack (never empty).
+  List<int> get bowlerIdx {
+    final List<int> r = <int>[];
+    for (int i = 0; i < bowler.length; i++) {
+      if (bowler[i]) r.add(i);
+    }
+    if (r.isEmpty) r.add(players.length - 1);
+    return r;
+  }
+}
+
+String stripTag(String s) => s.replaceAll(RegExp(r'\s*\((C|WK|C/WK)\)'), '').trim();
+
+String tagOf(String s) {
+  final RegExpMatch? m = RegExp(r'\((C|WK|C/WK)\)').firstMatch(s);
+  return m == null ? '' : m.group(1)!;
+}
+
+class _SquadDraft {
+  int cap;
+  int wk;
+  final List<bool> bowler;
+  _SquadDraft(Squad s)
+      : cap = s.cap,
+        wk = s.wk,
+        bowler = List<bool>.of(s.bowler);
+}
 
 class Batter {
   String name;
@@ -1523,13 +1794,18 @@ class _HudScreenState extends State<HudScreen>
   int _seq = 0;
 
   // Scoring
-  List<String> _batNames = <String>[
-    'A. Kapoor', 'V. Rana', 'S. Iyer', 'K. Dev', 'R. Nair', 'M. Singh',
-    'D. Patel', 'H. Verma', 'T. Joshi', 'N. Rao', 'P. Das',
-  ];
-  late List<String> _bowlNames;
-  String _teamBat = 'PRISM XI';
-  String _teamBowl = 'TITANS';
+  late Squad _sqA;
+  late Squad _sqB;
+  int _inning = 1;
+  int _target = 0;
+  bool _inningsOver = false;
+  bool _summaryOpen = false;
+  bool _freeHit = false;
+  int _extras = 0;
+  String _firstSummary = '';
+  final Set<int> _drsSeen = <int>{};
+  double _screenAspect = 16 / 9;
+  int _ballMask = 7;
   List<Batter> _batters = <Batter>[];
   List<Bowler> _bowlers = <Bowler>[];
   int _striker = 0;
@@ -1566,18 +1842,17 @@ class _HudScreenState extends State<HudScreen>
 
   final TextEditingController _tcBat = TextEditingController();
   final TextEditingController _tcBowl = TextEditingController();
-  final TextEditingController _tcOrder = TextEditingController();
-  final TextEditingController _tcBowlers = TextEditingController();
   final TextEditingController _tcOvers = TextEditingController();
-  final TextEditingController _tcCap = TextEditingController();
-  final TextEditingController _tcWk = TextEditingController();
+  final List<TextEditingController> _tcA =
+      List<TextEditingController>.generate(11, (int i) => TextEditingController());
+  final List<TextEditingController> _tcB =
+      List<TextEditingController>.generate(11, (int i) => TextEditingController());
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _bowlNames = <String>[widget.athlete.name, 'S. Khan', 'O. Brooks', 'L. Dunn'];
-    _batNames[0] = widget.athlete.name;
+    _initSquads();
     _syncSub = _sync.events.listen(_onSyncEvent);
     _traceCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2000))
       ..addStatusListener(_onTraceStatus);
@@ -1585,6 +1860,8 @@ class _HudScreenState extends State<HudScreen>
       ..repeat();
     _celebCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2300));
     _radar.pitchM = _pitchM;
+    _radar.colorMask = _ballMask;
+    _radar.reset();
     _applySens();
     _resetInnings();
     _initCamera();
@@ -1605,11 +1882,13 @@ class _HudScreenState extends State<HudScreen>
     _radarStatus.dispose();
     _tcBat.dispose();
     _tcBowl.dispose();
-    _tcOrder.dispose();
-    _tcBowlers.dispose();
     _tcOvers.dispose();
-    _tcCap.dispose();
-    _tcWk.dispose();
+    for (final TextEditingController c in _tcA) {
+      c.dispose();
+    }
+    for (final TextEditingController c in _tcB) {
+      c.dispose();
+    }
     final CameraController? c = _cam;
     _cam = null;
     _disposeCam(c);
@@ -1721,6 +2000,7 @@ class _HudScreenState extends State<HudScreen>
       _radar.reset();
       return;
     }
+    _radar.screenAspect = _screenAspect;
     double? kmh;
     try {
       kmh = _radar.process(img);
@@ -1728,8 +2008,8 @@ class _HudScreenState extends State<HudScreen>
       kmh = null;
     }
     final String st = kmh != null
-        ? 'LOCKED ${kmh.toStringAsFixed(1)} KM/H'
-        : (_radar.trackLen > 0 ? 'TRACKING...' : 'RADAR ARMED');
+        ? 'LOCKED ${kmh.toStringAsFixed(1)} KM/H · ${(_radar.confidence * 100).round()}% ${_radar.colorName}'
+        : _radar.statusText;
     if (_radarStatus.value != st) _radarStatus.value = st;
     if (kmh != null) _launch(speed: kmh, outcome: null);
   }
@@ -1750,20 +2030,6 @@ class _HudScreenState extends State<HudScreen>
   //  Scoring engine
   // --------------------------------------------------------------------------
 
-  void _resetInnings() {
-    _batters = _batNames.map((String n) => Batter(n)).toList();
-    _bowlers = _bowlNames.map((String n) => Bowler(n)).toList();
-    _striker = 0;
-    _nonStriker = 1;
-    _nextIn = 2;
-    _teamRuns = 0;
-    _teamWkts = 0;
-    _legalBalls = 0;
-    _bowlerIdx = 0;
-    _drsUsed = 0;
-    _over.clear();
-    _overDone = false;
-  }
 
   BallDot _dotFor(int runs) {
     switch (runs) {
@@ -1792,22 +2058,43 @@ class _HudScreenState extends State<HudScreen>
     HapticFeedback.mediumImpact();
   }
 
-  String _applyScore(BallOutcome o, Delivery d) {
-    if (_teamWkts >= 10) _resetInnings();
+  String _applyScore(BallOutcome o0, Delivery d) {
+    if (_inningsOver) {
+      d.outcome = '-';
+      return 'Innings is over.';
+    }
+    BallOutcome o = o0;
+    String freeHitNote = '';
+    if (o.wicket && _freeHit) {
+      o = const BallOutcome(runs: 0);
+      freeHitNote = ' Free hit, not out.';
+    }
     if (_overDone) {
       _over.clear();
       _overDone = false;
-      _bowlerIdx = (_bowlerIdx + 1) % _bowlers.length;
+      _bowlerIdx = _nextBowler();
     }
     final Bowler bowler = _bowlers[_bowlerIdx];
     final StringBuffer sb = StringBuffer();
 
     if (o.wide) {
       _teamRuns += 1;
+      _extras += 1;
       bowler.runs += 1;
       _over.add(const BallDot('Wd', Pal.amber));
       d.outcome = 'WD';
-      return 'Wide ball. Extra delivery.';
+      final String? e = _checkInningsEnd();
+      return 'Wide ball. Extra delivery.${e == null ? '' : ' $e'}';
+    }
+    if (o.noBall) {
+      _teamRuns += 1;
+      _extras += 1;
+      bowler.runs += 1;
+      _freeHit = true;
+      _over.add(const BallDot('Nb', Pal.red));
+      d.outcome = 'NB';
+      final String? e = _checkInningsEnd();
+      return 'No ball. Free hit next.${e == null ? '' : ' $e'}';
     }
 
     final Batter striker = _batters[_striker];
@@ -1896,13 +2183,14 @@ class _HudScreenState extends State<HudScreen>
       _striker = _nonStriker;
       _nonStriker = tmp;
       _overDone = true;
-      if (_legalBalls >= _maxOvers * 6) {
-        sb.write(' Innings complete after $_maxOvers overs! Total $_teamRuns for $_teamWkts.');
-      } else {
+      if (_legalBalls < _maxOvers * 6) {
         sb.write(' Over complete. $_teamRuns for $_teamWkts after ${_legalBalls ~/ 6} overs.');
       }
     }
-    if (_teamWkts >= 10) sb.write(' All out for $_teamRuns.');
+    _freeHit = false;
+    sb.write(freeHitNote);
+    final String? endReason = _checkInningsEnd();
+    if (endReason != null) sb.write(' $endReason');
     return sb.toString();
   }
 
@@ -1939,6 +2227,10 @@ class _HudScreenState extends State<HudScreen>
 
   void _launch({double? speed, BallOutcome? outcome, bool fromRemote = false}) {
     if (_drsOpen) return;
+    if (_mode == AppMode.match && _inningsOver) {
+      if (speed == null && !fromRemote) _toast('Innings complete - tap INNINGS OVER for the summary.');
+      return;
+    }
     _finishFlight();
     final Delivery? a = _awaiting;
     if (a != null) {
@@ -1990,6 +2282,8 @@ class _HudScreenState extends State<HudScreen>
     if (_mode == AppMode.practice) {
       d.outcome = d.hitsStumps ? 'STUMPS' : 'NETS';
       sp.write(' Coach score ${d.coach}.');
+    } else if (_remoteFlight) {
+      d.outcome = 'CAM';
     } else if (o != null) {
       sp.write(' ${_applyScore(o, d)}');
     } else {
@@ -2010,6 +2304,11 @@ class _HudScreenState extends State<HudScreen>
 
   void _score(BallOutcome o) {
     if (_drsOpen) return;
+    if (_mode == AppMode.match && _inningsOver) {
+      _toast('Innings complete.');
+      _showInningsSummary();
+      return;
+    }
     _finishFlight();
     final Delivery? a = _awaiting;
     if (a != null) {
@@ -2055,11 +2354,9 @@ class _HudScreenState extends State<HudScreen>
   void _setMode(AppMode m) {
     if (m == _mode) return;
     _finishFlight();
-    if (m == AppMode.match) {
-      _autoBowlTimer?.cancel();
-      _autoBowlTimer = null;
-      _autoBowl = false;
-    }
+    _autoBowlTimer?.cancel();
+    _autoBowlTimer = null;
+    _autoBowl = false;
     setState(() => _mode = m);
     Voice.say(m == AppMode.match ? 'Match mode.' : 'Practice mode.');
   }
@@ -2072,17 +2369,23 @@ class _HudScreenState extends State<HudScreen>
       _toast('Bowl a delivery first, then request a DRS review.');
       return;
     }
-    if (!_pro && _drsUsed >= _drsFree) {
-      _toast('Free tier: 3 DRS reviews per match used. Switch to PRO for unlimited.');
+    final bool counted = _mode == AppMode.match;
+    final bool already = _drsSeen.contains(d.id);
+    if (counted && !already && !_pro && _drsUsed >= _drsFree) {
+      _toast('Free tier: $_drsFree DRS reviews per match used. Switch to PRO for unlimited.');
       return;
     }
-    _drsUsed += 1;
+    if (counted && !already) {
+      _drsSeen.add(d.id);
+      _drsUsed += 1;
+    }
     _drsOpen = true;
     final DrsResult res = DrsEngine.evaluate(d);
+    final String info = _drsInfo(d);
     await showDialog<void>(
       context: context,
       barrierColor: Colors.black87,
-      builder: (BuildContext ctx) => DrsDialog(delivery: d, result: res, pro: _pro),
+      builder: (BuildContext ctx) => DrsDialog(delivery: d, result: res, pro: _pro, info: info),
     );
     _drsOpen = false;
     if (mounted) setState(() {});
@@ -2190,6 +2493,29 @@ class _HudScreenState extends State<HudScreen>
                           _applySens();
                         }),
                       ),
+                      Text('BALL COLOUR FILTER (fewer false triggers)',
+                          style: ts(11.5, w: FontWeight.w800)),
+                      Wrap(
+                        spacing: 6,
+                        children: <Widget>[
+                          for (final MapEntry<String, int> e in <String, int>{
+                            'ANY': 7,
+                            'RED': 1,
+                            'NEON': 2,
+                            'WHITE': 4,
+                          }.entries)
+                            ChoiceChip(
+                              label: Text(e.key,
+                                  style: ts(11, color: _ballMask == e.value ? Colors.black : Pal.ink)),
+                              selected: _ballMask == e.value,
+                              selectedColor: Pal.cyan,
+                              onSelected: (bool v) => both(() {
+                                _ballMask = e.value;
+                                _radar.colorMask = e.value;
+                              }),
+                            ),
+                        ],
+                      ),
                       SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
@@ -2227,113 +2553,263 @@ class _HudScreenState extends State<HudScreen>
       .where((String e) => e.isNotEmpty)
       .toList();
 
-  Future<void> _openEditor() async {
-    _tcBat.text = _teamBat;
-    _tcBowl.text = _teamBowl;
-    _tcOrder.text = _batNames.join(', ');
-    _tcBowlers.text = _bowlNames.join(', ');
-    _tcOvers.text = _maxOvers.toString();
-    _tcCap.text = _batNames.firstWhere((e) => e.contains('(C)'), orElse: () => '').replaceAll('(C)', '').trim();
-    _tcWk.text = _batNames.firstWhere((e) => e.contains('(WK)'), orElse: () => '').replaceAll('(WK)', '').trim();
-    Widget field(String label, TextEditingController c) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: TextField(
-          controller: c,
-          style: ts(13),
-          decoration: InputDecoration(
-            labelText: label,
-            isDense: true,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-          ),
-        ),
-      );
+  // --------------------------------------------------------------------------
+  //  Match engine: innings flow, summary, setup
+  // --------------------------------------------------------------------------
+
+  Squad get _batSq => _inning == 1 ? _sqA : _sqB;
+  Squad get _bowlSq => _inning == 1 ? _sqB : _sqA;
+  String get _teamBat => _batSq.name;
+  String get _teamBowl => _bowlSq.name;
+  bool get _matchStarted => _legalBalls > 0 || _teamRuns > 0 || _teamWkts > 0 || _inning == 2;
+
+  void _initSquads() {
+    _sqA = Squad(
+      'PRISM XI',
+      <String>[
+        widget.athlete.name, 'V. Rana', 'S. Iyer', 'K. Dev', 'R. Nair', 'M. Singh',
+        'D. Patel', 'H. Verma', 'T. Joshi', 'N. Rao', 'P. Das',
+      ],
+      cap: 0,
+      wk: 4,
+      bowlers: <int>[0, 7, 8, 9, 10],
+    );
+    _sqB = Squad(
+      'TITANS',
+      <String>[
+        'J. Malik', 'S. Khan', 'O. Brooks', 'L. Dunn', 'R. Shaw', 'C. Lee',
+        'T. Moyo', 'B. Ali', 'K. Verma', 'D. Roy', 'M. Pillai',
+      ],
+      cap: 0,
+      wk: 3,
+      bowlers: <int>[0, 1, 2, 3, 4],
+    );
+  }
+
+  void _resetInnings() {
+    final Squad bat = _batSq;
+    final Squad bowl = _bowlSq;
+    _batters = List<Batter>.generate(bat.players.length, (int i) => Batter(bat.label(i)));
+    _bowlers = bowl.bowlerIdx.map((int i) => Bowler(bowl.label(i))).toList();
+    _striker = 0;
+    _nonStriker = 1;
+    _nextIn = 2;
+    _teamRuns = 0;
+    _teamWkts = 0;
+    _legalBalls = 0;
+    _bowlerIdx = 0;
+    _extras = 0;
+    _freeHit = false;
+    _inningsOver = false;
+    _summaryOpen = false;
+    _over.clear();
+    _overDone = false;
+  }
+
+  void _newMatch() {
+    _finishFlight();
+    _awaiting = null;
+    _inning = 1;
+    _target = 0;
+    _firstSummary = '';
+    _drsUsed = 0;
+    _drsSeen.clear();
+    _milestones.clear();
+    _resetInnings();
+    if (mounted) setState(() {});
+    Voice.say('New match.');
+  }
+
+  void _startSecondInnings() {
+    _finishFlight();
+    _awaiting = null;
+    _target = _teamRuns + 1;
+    _inning = 2;
+    _resetInnings();
+    if (mounted) setState(() {});
+    Voice.say('Second innings. ${stripTag(_teamBat)} need $_target to win.');
+  }
+
+  /// Renames a player everywhere (squads, live scoreboard objects, editor fields).
+  void _renamePlayer(String from, String to) {
+    final String f = from.trim().toLowerCase();
+    for (final Squad s in <Squad>[_sqA, _sqB]) {
+      for (int i = 0; i < s.players.length; i++) {
+        if (s.players[i].trim().toLowerCase() == f) s.players[i] = to;
+      }
+    }
+    _refreshNames();
+  }
+
+  /// Re-applies squad names / tags to the live Batter and Bowler objects (stats untouched).
+  void _refreshNames() {
+    final Squad bat = _batSq;
+    final Squad bowl = _bowlSq;
+    for (int i = 0; i < _batters.length && i < bat.players.length; i++) {
+      _batters[i].name = bat.label(i);
+    }
+    final List<int> bi = bowl.bowlerIdx;
+    for (int i = 0; i < _bowlers.length && i < bi.length; i++) {
+      _bowlers[i].name = bowl.label(bi[i]);
+    }
+  }
+
+  /// Next bowler in rotation: never the same bowler twice in a row, respects the
+  /// per-bowler over quota (1/5 of the innings), safe fallback when everyone is at quota.
+  int _nextBowler() {
+    final int n = _bowlers.length;
+    if (n <= 1) return 0;
+    final int quota = max(1, (_maxOvers / 5).ceil());
+    for (int k = 1; k <= n; k++) {
+      final int j = (_bowlerIdx + k) % n;
+      if (j == _bowlerIdx) continue;
+      if (_bowlers[j].legalBalls < quota * 6) return j;
+    }
+    return (_bowlerIdx + 1) % n;
+  }
+
+  /// Ends the innings when overs / wickets / target say so. Returns a spoken reason or null.
+  String? _checkInningsEnd() {
+    if (_inningsOver) return null;
+    String? why;
+    if (_inning == 2 && _target > 0 && _teamRuns >= _target) {
+      why = '${stripTag(_teamBat)} chased down the target!';
+    } else if (_teamWkts >= 10) {
+      why = 'All out for $_teamRuns.';
+    } else if (_legalBalls >= _maxOvers * 6) {
+      why = 'Innings complete after $_maxOvers overs! Total $_teamRuns for $_teamWkts.';
+    }
+    if (why == null) return null;
+    _inningsOver = true;
+    _celebrate('INNINGS OVER', '$_teamRuns/$_teamWkts', Pal.amber);
+    Future<void>.delayed(const Duration(milliseconds: 2600), () {
+      if (mounted) _showInningsSummary();
+    });
+    return why;
+  }
+
+  String _resultText() {
+    if (_inning != 2) return '';
+    final int first = _target - 1;
+    if (_teamRuns >= _target) return '$_teamBat won by ${10 - _teamWkts} wickets';
+    if (_teamRuns == first) return 'Match tied';
+    return '$_teamBowl won by ${first - _teamRuns} runs';
+  }
+
+  Widget _sumRow(String a, String b, String c, {bool head = false, Color? col}) {
+    final TextStyle st = ts(head ? 9 : 11,
+        color: col ?? (head ? Pal.dim : Pal.ink), w: head ? FontWeight.w800 : FontWeight.w700, ls: head ? 1 : 0.2);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(children: <Widget>[
+        Expanded(flex: 5, child: Text(a, maxLines: 1, overflow: TextOverflow.ellipsis, style: st)),
+        Expanded(flex: 3, child: Text(b, textAlign: TextAlign.right, style: st)),
+        Expanded(flex: 4, child: Text(c, textAlign: TextAlign.right, style: st)),
+      ]),
+    );
+  }
+
+  Future<void> _showInningsSummary() async {
+    if (_summaryOpen || !mounted || !_inningsOver) return;
+    _summaryOpen = true;
+    final bool first = _inning == 1;
+    final String overs = '${_legalBalls ~/ 6}.${_legalBalls % 6}';
+    final double rr = _legalBalls == 0 ? 0.0 : _teamRuns * 6.0 / _legalBalls;
+    final String result = _resultText();
+    final String line = '$_teamBat $_teamRuns/$_teamWkts ($overs ov)';
+    if (first) _firstSummary = line;
+    Voice.say(first
+        ? 'Innings complete. ${stripTag(_teamBat)} ${_teamRuns} for $_teamWkts. Target $_teamRuns plus one.'
+        : 'Match complete. $result.');
+
+    final List<Widget> bats = <Widget>[_sumRow('BATTER', 'R (B)', '4s/6s · SR', head: true)];
+    for (int i = 0; i < _batters.length; i++) {
+      final Batter b = _batters[i];
+      if (b.balls == 0 && !b.out && i != _striker && i != _nonStriker) continue;
+      bats.add(_sumRow('${b.name}${b.out ? ' †' : '*'}', '${b.runs} (${b.balls})',
+          '${b.fours}/${b.sixes} · ${b.sr.toStringAsFixed(0)}'));
+    }
+    final List<Widget> bowls = <Widget>[_sumRow('BOWLER', 'O-R-W', 'ECO', head: true)];
+    for (final Bowler b in _bowlers) {
+      if (b.legalBalls == 0) continue;
+      bowls.add(_sumRow(b.name, '${b.overs}-${b.runs}-${b.wickets}', b.eco.toStringAsFixed(2)));
     }
 
-    await showDialog<void>(
+    final String? action = await showDialog<String>(
       context: context,
+      barrierDismissible: false,
+      barrierColor: Colors.black87,
       builder: (BuildContext ctx) {
         return Dialog(
           backgroundColor: const Color(0xF2060D18),
-          insetPadding: const EdgeInsets.all(10),
+          insetPadding: const EdgeInsets.all(8),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560, maxHeight: 340),
+            constraints: const BoxConstraints(maxWidth: 640, maxHeight: 350),
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(14),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text('TEAM & PLAYER EDITOR',
-                      style: ts(13, color: Pal.cyan, w: FontWeight.w900, ls: 1.4)),
+                  Row(children: <Widget>[
+                    const Icon(Icons.flag, color: Pal.amber, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(first ? 'INNINGS 1 COMPLETE' : 'MATCH COMPLETE',
+                          style: ts(13, color: Pal.amber, w: FontWeight.w900, ls: 1.4)),
+                    ),
+                    Text('INN $_inning · $_maxOvers OV', style: ts(10, color: Pal.dim, ls: 1)),
+                  ]),
+                  const SizedBox(height: 6),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('$_teamBat  $_teamRuns/$_teamWkts',
+                        style: ts(30, w: FontWeight.w900, ls: 1)),
+                  ),
+                  Text('$overs overs · RR ${rr.toStringAsFixed(2)} · extras $_extras',
+                      style: ts(11, color: Pal.cyan, w: FontWeight.w700)),
+                  if (!first)
+                    Text('1st innings: $_firstSummary · target $_target',
+                        style: ts(10.5, color: Pal.dim)),
+                  if (result.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: tint(Pal.green, 0.2),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Pal.green),
+                      ),
+                      child: Center(
+                          child: Text(result.toUpperCase(),
+                              style: ts(15, color: Pal.green, w: FontWeight.w900, ls: 1))),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  ...bats,
+                  const SizedBox(height: 6),
+                  ...bowls,
                   const SizedBox(height: 10),
-                  Row(children: <Widget>[
-                    Expanded(child: field('Batting team', _tcBat)),
-                    const SizedBox(width: 8),
-                    Expanded(child: field('Bowling team', _tcBowl)),
-                  ]),
-                  Row(children: <Widget>[
-                    Expanded(child: field('Overs (e.g. 5, 10, 20)', _tcOvers)),
-                    const SizedBox(width: 8),
-                    Expanded(child: field('Captain (C)', _tcCap)),
-                    const SizedBox(width: 8),
-                    Expanded(child: field('Keeper (WK)', _tcWk)),
-                  ]),
-                  field('Batting order 1-11 (comma separated, first 2 open)', _tcOrder),
-                  field('Bowlers (comma separated)', _tcBowlers),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: <Widget>[
                       TextButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        child: const Text('CANCEL'),
+                        onPressed: () => Navigator.of(ctx).pop('new'),
+                        child: const Text('NEW MATCH'),
                       ),
                       const SizedBox(width: 8),
-                      FilledButton(
-                        onPressed: () {
-                          setState(() {
-                            if (_tcBat.text.trim().isNotEmpty) {
-                              _teamBat = _tcBat.text.trim().toUpperCase();
-                            }
-                            if (_tcBowl.text.trim().isNotEmpty) {
-                              _teamBowl = _tcBowl.text.trim().toUpperCase();
-                            }
-                            final int? ov = int.tryParse(_tcOvers.text.trim());
-                      if (ov != null && ov > 0 && ov <= 50) _maxOvers = ov;
-                      final String cap = _tcCap.text.trim().toLowerCase();
-                      final String wk = _tcWk.text.trim().toLowerCase();
-                      String tagRole(String raw) {
-                        String clean = raw.replaceAll('(C)', '').replaceAll('(WK)', '').trim();
-                        final String low = clean.toLowerCase();
-                        final bool isC = cap.isNotEmpty && low == cap;
-                        final bool isW = wk.isNotEmpty && low == wk;
-                        if (isC && isW) return '$clean (C/WK)';
-                        if (isC) return '$clean (C)';
-                        if (isW) return '$clean (WK)';
-                        return clean;
-                      }
-                      final List<String> bo = _split(_tcOrder.text).map(tagRole).toList();
-                            for (int i = 0; i < bo.length && i < _batNames.length; i++) {
-                              _batNames[i] = bo[i];
-                              if (i < _batters.length) _batters[i].name = bo[i];
-                            }
-                            final List<String> bw = _split(_tcBowlers.text);
-                            for (int i = 0; i < bw.length && i < 8; i++) {
-                              if (i < _bowlNames.length) {
-                                _bowlNames[i] = bw[i];
-                                if (i < _bowlers.length) _bowlers[i].name = bw[i];
-                              } else {
-                                _bowlNames.add(bw[i]);
-                                _bowlers.add(Bowler(bw[i]));
-                              }
-                            }
-                          });
-                          Navigator.of(ctx).pop();
-                          Voice.say('Teams updated.');
-                        },
-                        child: Text('SAVE',
-                            style: ts(12, color: Colors.black, w: FontWeight.w900)),
-                      ),
+                      if (first)
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop('next'),
+                          child: Text('START 2ND INNINGS · TARGET ${_teamRuns + 1}',
+                              style: ts(11, color: Colors.black, w: FontWeight.w900)),
+                        )
+                      else
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop('close'),
+                          child: Text('CLOSE',
+                              style: ts(12, color: Colors.black, w: FontWeight.w900)),
+                        ),
                     ],
                   ),
                 ],
@@ -2343,7 +2819,320 @@ class _HudScreenState extends State<HudScreen>
         );
       },
     );
+    _summaryOpen = false;
+    if (!mounted) return;
+    if (action == 'next') {
+      _startSecondInnings();
+    } else if (action == 'new') {
+      _newMatch();
+    }
   }
+
+  String _cleanPlayer(String raw, String fallback) {
+    final String t = stripTag(raw).trim();
+    if (t.isEmpty) return fallback;
+    return t.length > 20 ? t.substring(0, 20) : t;
+  }
+
+  /// Validates and applies the match-setup dialog. Returns an error message or ''.
+  String _applySetup(_SquadDraft dA, _SquadDraft dB) {
+    final int? ov = int.tryParse(_tcOvers.text.trim());
+    if (ov == null || ov < 1 || ov > 50) return 'Overs must be between 1 and 50.';
+    if (_matchStarted && ov * 6 <= _legalBalls) {
+      return 'Overs limit must be above the ${_legalBalls ~/ 6}.${_legalBalls % 6} already bowled.';
+    }
+    String nm(String raw, String fallback) {
+      final String t = raw.trim().toUpperCase();
+      if (t.isEmpty) return fallback;
+      return t.length > 18 ? t.substring(0, 18) : t;
+    }
+
+    final bool started = _matchStarted;
+    setState(() {
+      _maxOvers = ov;
+      _sqA.name = nm(_tcBat.text, _sqA.name);
+      _sqB.name = nm(_tcBowl.text, _sqB.name);
+      for (int i = 0; i < 11; i++) {
+        _sqA.players[i] = _cleanPlayer(_tcA[i].text, 'Player ${i + 1}');
+        _sqB.players[i] = _cleanPlayer(_tcB[i].text, 'Player ${i + 1}');
+        if (!started) {
+          _sqA.bowler[i] = dA.bowler[i];
+          _sqB.bowler[i] = dB.bowler[i];
+        }
+      }
+      _sqA.cap = dA.cap;
+      _sqA.wk = dA.wk;
+      _sqB.cap = dB.cap;
+      _sqB.wk = dB.wk;
+      if (started) {
+        _refreshNames();
+      } else {
+        _resetInnings();
+      }
+    });
+    return '';
+  }
+
+  Future<void> _openEditor() async {
+    _tcBat.text = _sqA.name;
+    _tcBowl.text = _sqB.name;
+    _tcOvers.text = '$_maxOvers';
+    for (int i = 0; i < 11; i++) {
+      _tcA[i].text = _sqA.players[i];
+      _tcB[i].text = _sqB.players[i];
+    }
+    final _SquadDraft dA = _SquadDraft(_sqA);
+    final _SquadDraft dB = _SquadDraft(_sqB);
+    int tab = _inning == 1 ? 0 : 1;
+    final bool locked = _matchStarted;
+    String err = '';
+
+    InputDecoration deco(String label) => InputDecoration(
+          labelText: label,
+          isDense: true,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        );
+
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx2, StateSetter ss) {
+            final List<TextEditingController> tc = tab == 0 ? _tcA : _tcB;
+            final _SquadDraft d = tab == 0 ? dA : dB;
+            final int overs = int.tryParse(_tcOvers.text.trim()) ?? _maxOvers;
+
+            void swap(int i, int j) {
+              final String t = tc[i].text;
+              tc[i].text = tc[j].text;
+              tc[j].text = t;
+              final bool b = d.bowler[i];
+              d.bowler[i] = d.bowler[j];
+              d.bowler[j] = b;
+              if (d.cap == i) {
+                d.cap = j;
+              } else if (d.cap == j) {
+                d.cap = i;
+              }
+              if (d.wk == i) {
+                d.wk = j;
+              } else if (d.wk == j) {
+                d.wk = i;
+              }
+            }
+
+            Widget flag(String label, bool on, VoidCallback? onTap) {
+              return GestureDetector(
+                onTap: onTap,
+                child: Container(
+                  width: 30,
+                  margin: const EdgeInsets.only(left: 3),
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  decoration: BoxDecoration(
+                    color: on ? Pal.amber : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                        color: onTap == null ? tint(Pal.dim, 0.4) : tint(Pal.amber, 0.8)),
+                  ),
+                  child: Center(
+                    child: Text(label,
+                        style: ts(9.5,
+                            color: on ? Colors.black : (onTap == null ? Pal.dim : Pal.ink),
+                            w: FontWeight.w900,
+                            ls: 0)),
+                  ),
+                ),
+              );
+            }
+
+            Widget arrow(IconData ic, VoidCallback? onTap) {
+              return InkWell(
+                onTap: onTap,
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(ic, size: 16, color: onTap == null ? tint(Pal.dim, 0.4) : Pal.cyan),
+                ),
+              );
+            }
+
+            Widget row(int i) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: <Widget>[
+                    SizedBox(
+                      width: 22,
+                      child: Text('${i + 1}',
+                          style: ts(11, color: i < 2 ? Pal.amber : Pal.dim, w: FontWeight.w900)),
+                    ),
+                    Expanded(
+                      child: SizedBox(
+                        height: 34,
+                        child: TextField(
+                          controller: tc[i],
+                          maxLength: 20,
+                          style: ts(12),
+                          decoration: InputDecoration(
+                            counterText: '',
+                            isDense: true,
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                        ),
+                      ),
+                    ),
+                    flag('C', d.cap == i, () => ss(() => d.cap = i)),
+                    flag('WK', d.wk == i, () => ss(() => d.wk = i)),
+                    flag('B', d.bowler[i],
+                        locked ? null : () => ss(() => d.bowler[i] = !d.bowler[i])),
+                    arrow(Icons.arrow_upward,
+                        (locked || i == 0) ? null : () => ss(() => swap(i, i - 1))),
+                    arrow(Icons.arrow_downward,
+                        (locked || i == 10) ? null : () => ss(() => swap(i, i + 1))),
+                  ],
+                ),
+              );
+            }
+
+            Widget tabChip(String label, int t) {
+              final bool sel = tab == t;
+              return Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  label: Text(label, style: ts(10.5, color: sel ? Colors.black : Pal.ink)),
+                  selected: sel,
+                  selectedColor: Pal.cyan,
+                  onSelected: (bool v) => ss(() => tab = t),
+                ),
+              );
+            }
+
+            return Dialog(
+              backgroundColor: const Color(0xF2060D18),
+              insetPadding: const EdgeInsets.all(8),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640, maxHeight: 360),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(children: <Widget>[
+                        Expanded(
+                          child: Text('MATCH SETUP',
+                              style: ts(13, color: Pal.cyan, w: FontWeight.w900, ls: 1.4)),
+                        ),
+                        InkWell(
+                          onTap: () => Navigator.of(ctx2).pop(),
+                          child: const Icon(Icons.close, color: Pal.dim),
+                        ),
+                      ]),
+                      const SizedBox(height: 8),
+                      Row(children: <Widget>[
+                        Expanded(
+                          child: SizedBox(
+                              height: 40,
+                              child: TextField(
+                                  controller: _tcBat, style: ts(13), decoration: deco('Team A (bats 1st)'))),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: SizedBox(
+                              height: 40,
+                              child: TextField(
+                                  controller: _tcBowl, style: ts(13), decoration: deco('Team B'))),
+                        ),
+                        const SizedBox(width: 8),
+                        InkWell(
+                          onTap: () => ss(() => _tcOvers.text = '${clampI(overs - 1, 1, 50)}'),
+                          child: const Icon(Icons.remove_circle_outline, color: Pal.cyan),
+                        ),
+                        SizedBox(
+                          width: 64,
+                          height: 40,
+                          child: TextField(
+                            controller: _tcOvers,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            inputFormatters: <TextInputFormatter>[
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(2),
+                            ],
+                            style: ts(14, w: FontWeight.w900),
+                            decoration: deco('Overs'),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => ss(() => _tcOvers.text = '${clampI(overs + 1, 1, 50)}'),
+                          child: const Icon(Icons.add_circle_outline, color: Pal.cyan),
+                        ),
+                      ]),
+                      const SizedBox(height: 8),
+                      Row(children: <Widget>[
+                        tabChip('TEAM A PLAYERS', 0),
+                        tabChip('TEAM B PLAYERS', 1),
+                      ]),
+                      Text(
+                          locked
+                              ? 'Match in progress: order and bowler flags are locked. Names and C / WK can still be edited.'
+                              : '#1 and #2 open the batting; the next number comes in on each wicket. C = captain, WK = keeper, B = bowler.',
+                          style: ts(9, color: locked ? Pal.amber : Pal.dim)),
+                      const SizedBox(height: 6),
+                      for (int i = 0; i < 11; i++) row(i),
+                      if (err.isNotEmpty) Text(err, style: ts(11, color: Pal.red)),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: <Widget>[
+                          TextButton(
+                            onPressed: () {
+                              _newMatch();
+                              final String e = _applySetup(dA, dB);
+                              if (e.isNotEmpty) {
+                                ss(() => err = e);
+                                return;
+                              }
+                              Navigator.of(ctx2).pop();
+                            },
+                            child: const Text('NEW MATCH'),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: () {
+                              final String e = _applySetup(dA, dB);
+                              if (e.isNotEmpty) {
+                                ss(() => err = e);
+                                return;
+                              }
+                              Navigator.of(ctx2).pop();
+                              Voice.say('Match setup saved.');
+                            },
+                            child: Text('SAVE',
+                                style: ts(12, color: Colors.black, w: FontWeight.w900)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  String _drsInfo(Delivery d) {
+    if (_mode != AppMode.match) return 'NETS · BALL #${d.id}';
+    final String bat = _striker < _batters.length ? stripTag(_batters[_striker].name) : '-';
+    final String bowl = _bowlerIdx < _bowlers.length ? stripTag(_bowlers[_bowlerIdx].name) : '-';
+    final String ov = '${_legalBalls ~/ 6}.${_legalBalls % 6}';
+    final String left = _pro ? 'UNLIMITED' : '${max(0, _drsFree - _drsUsed)} LEFT';
+    return '$bat (BAT) v $bowl (BOWL) · $_teamBat v $_teamBowl · OV $ov/$_maxOvers · '
+        'REVIEWS $left${_freeHit ? ' · FREE HIT' : ''}';
+  }
+
 
   // --------------------------------------------------------------------------
   //  Build
@@ -2385,6 +3174,13 @@ class _HudScreenState extends State<HudScreen>
         _toast('${e.camLabel}: HIGHLIGHT');
         if (_inFlight == null && !_drsOpen) _replay();
         break;
+      case SyncEventType.angle:
+        final dynamic vi = e.data['view'];
+        if (vi is int && vi >= 0 && vi < ViewAngle.values.length) {
+          setState(() => _view = ViewAngle.values[vi]);
+          _toast('${e.camLabel}: ${ViewAngle.values[vi].shortLabel}');
+        }
+        break;
     }
   }
 
@@ -2399,6 +3195,8 @@ class _HudScreenState extends State<HudScreen>
       case SyncEventType.highlight:
         _sync.trigger(SyncEventType.highlight);
         if (_inFlight == null) _replay();
+        break;
+      case SyncEventType.angle:
         break;
     }
   }
@@ -2415,7 +3213,12 @@ class _HudScreenState extends State<HudScreen>
         sync: _sync,
         isPro: _pro,
         defaultName: widget.athlete.name,
+        view: _view,
         onAction: _syncAction,
+        onView: (ViewAngle v, bool all) {
+          setState(() => _view = v);
+          if (all) _sync.trigger(SyncEventType.angle, data: <String, dynamic>{'view': v.index});
+        },
       ),
     );
     if (mounted) setState(() {});
@@ -2432,6 +3235,10 @@ class _HudScreenState extends State<HudScreen>
         ),
       );
       if (v != null && mounted) {
+        if (_mode == AppMode.match && _inningsOver) {
+          _toast('Innings complete - start the next innings first.');
+          return;
+        }
         _autoDrsAfterFlight = true;
         _launch(speed: clampD(v, 20, 175));
       }
@@ -2443,14 +3250,17 @@ class _HudScreenState extends State<HudScreen>
   void _queueMilestone(String badge, {Batter? bat, Bowler? bow}) {
     if (!_pro) return;
     final Athlete a = widget.athlete;
-    final bool mine = (bat != null && identical(bat, _batters[0])) ||
-        (bow != null && identical(bow, _bowlers[0]));
+    final String me = a.name.trim().toLowerCase();
+    final bool mine = (bat != null && stripTag(bat.name).toLowerCase() == me) ||
+        (bow != null && stripTag(bow.name).toLowerCase() == me);
     final String top = _topSpeed == 0 ? '--' : '${_topSpeed.toStringAsFixed(1)} km/h';
     Milestone m;
     if (bat != null) {
       m = Milestone(
         badge: badge,
-        name: bat.name,
+        team: _teamBat,
+        tag: tagOf(bat.name),
+        name: stripTag(bat.name),
         age: mine ? '${a.age}' : '--',
         role: mine ? a.role : 'Batter',
         photoPath: mine ? a.photoPath : null,
@@ -2462,7 +3272,9 @@ class _HudScreenState extends State<HudScreen>
       final Bowler b = bow!;
       m = Milestone(
         badge: badge,
-        name: b.name,
+        team: _teamBowl,
+        tag: tagOf(b.name),
+        name: stripTag(b.name),
         age: mine ? '${a.age}' : '--',
         role: mine ? a.role : 'Bowler',
         photoPath: mine ? a.photoPath : null,
@@ -2582,11 +3394,9 @@ class _HudScreenState extends State<HudScreen>
                               final String n = _pcName.text.trim();
                               setState(() {
                                 if (n.isNotEmpty) {
+                                  final String old = a.name;
                                   a.name = n;
-                                  _batNames[0] = n;
-                                  _bowlNames[0] = n;
-                                  if (_batters.isNotEmpty) _batters[0].name = n;
-                                  if (_bowlers.isNotEmpty) _bowlers[0].name = n;
+                                  _renamePlayer(old, n);
                                 }
                                 a.role = role;
                                 a.age = clampI(int.tryParse(_pcAge.text.trim()) ?? a.age, 5, 90);
@@ -2632,15 +3442,26 @@ class _HudScreenState extends State<HudScreen>
   /// Permanent quick-action dock (always visible on the HUD after login).
   Widget _buildDock() {
     final int left = max(0, _drsFree - _drsUsed);
+    final bool counted = _mode == AppMode.match && !_pro;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       decoration: panelDeco(radius: 16, border: tint(Pal.amber, 0.6)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          _dockBtn(Icons.hub, _pro ? '10-CAM' : '2-CAM', Pal.cyan, _openMultiCam),
+          StreamBuilder<SyncStatus>(
+            stream: _sync.statusStream,
+            initialData: _sync.status,
+            builder: (BuildContext c, AsyncSnapshot<SyncStatus> snap) {
+              final bool live = _sync.isActive;
+              final String lbl =
+                  live ? '${_sync.camLabel} · ${_sync.deviceCount}' : (_pro ? '10-CAM' : '2-CAM');
+              return _dockBtn(live ? Icons.hub : Icons.hub_outlined, lbl,
+                  live ? Pal.green : Pal.cyan, _openMultiCam);
+            },
+          ),
           _dockBtn(Icons.video_library, 'VIDEO', Pal.amber, _openVideoAnalysis),
-          _dockBtn(Icons.gavel, _pro ? 'DRS' : 'DRS $left/$_drsFree', Pal.green, _openDrs),
+          _dockBtn(Icons.gavel, counted ? 'DRS $left/$_drsFree' : 'DRS', Pal.green, _openDrs),
         ],
       ),
     );
@@ -2648,6 +3469,8 @@ class _HudScreenState extends State<HudScreen>
 
   @override
   Widget build(BuildContext context) {
+    final Size _sz = MediaQuery.of(context).size;
+    if (_sz.height > 0) _screenAspect = _sz.width / _sz.height;
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: Colors.black,
@@ -2770,13 +3593,20 @@ class _HudScreenState extends State<HudScreen>
                 ? Pal.dim
                 : (v.startsWith('LOCKED')
                     ? Pal.green
-                    : (v.startsWith('TRACK') ? Pal.amber : Pal.cyan));
+                    : (v.startsWith('TRACK')
+                        ? Pal.amber
+                        : (v.startsWith('REJECT') || v.startsWith('SHAKE')
+                            ? Pal.red
+                            : (v.startsWith('RADAR WARM') ? Pal.dim : Pal.cyan))));
             return _chip(_detect ? v : 'RADAR OFF', col, onTap: () => _setDetect(!_detect));
           },
         ),
         if (_awaiting != null && _mode == AppMode.match)
           _chip('TAP RUNS TO SCORE', Pal.amber),
         if (_replaying) _chip('REPLAY 0.3x', Pal.purple),
+        if (_freeHit && _mode == AppMode.match) _chip('FREE HIT', Pal.purple),
+        if (_inningsOver && _mode == AppMode.match)
+          _chip('INNINGS OVER · TAP', Pal.amber, onTap: _showInningsSummary),
       ],
     );
   }
@@ -3097,7 +3927,7 @@ class _HudScreenState extends State<HudScreen>
               ]),
               Row(children: <Widget>[
                 _qBtn('WD', Pal.amber, () => _score(BallOutcome.wideBall)),
-                _qBtn('DRS', Pal.amber, _openDrs),
+                _qBtn('NB', Pal.red, () => _score(BallOutcome.noBallDelivery)),
               ]),
               Row(children: <Widget>[
                 _qBtn('BOWL', Pal.cyan, () => _launch()),
@@ -3160,7 +3990,7 @@ class _HudScreenState extends State<HudScreen>
     final Batter ns = _batters[_nonStriker];
     final String overs = '${_legalBalls ~/ 6}.${_legalBalls % 6}/$_maxOvers';
     final double crr = _legalBalls == 0 ? 0.0 : _teamRuns * 6.0 / _legalBalls;
-    final int legalInOver = _over.where((BallDot x) => x.label != 'Wd').length;
+    final int legalInOver = _over.where((BallDot x) => x.label != 'Wd' && x.label != 'Nb').length;
     final int hollow = max(0, 6 - legalInOver);
 
     Widget divider() => Container(
@@ -3194,7 +4024,7 @@ class _HudScreenState extends State<HudScreen>
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
-                  child: Text('$_teamBat v $_teamBowl', style: ts(9, color: Pal.dim, ls: 1)),
+                  child: Text('$_teamBat v $_teamBowl · INN $_inning', style: ts(9, color: Pal.dim, ls: 1)),
                 ),
                 FittedBox(
                   fit: BoxFit.scaleDown,
@@ -3212,7 +4042,11 @@ class _HudScreenState extends State<HudScreen>
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                      _teamWkts >= 10 ? 'ALL OUT' : '$overs OV · CRR ${crr.toStringAsFixed(2)}',
+                      _inningsOver
+                          ? 'INNINGS OVER'
+                          : (_inning == 2
+                              ? 'NEED ${max(0, _target - _teamRuns)} OFF ${max(0, _maxOvers * 6 - _legalBalls)}'
+                              : '$overs OV · CRR ${crr.toStringAsFixed(2)}'),
                       style: ts(9.5, color: Pal.cyan, w: FontWeight.w800)),
                 ),
               ],
@@ -3301,7 +4135,7 @@ class _HudScreenState extends State<HudScreen>
           Icon(onStrike ? Icons.sports_cricket : Icons.circle_outlined,
               size: 12, color: onStrike ? Pal.amber : Pal.dim),
           const SizedBox(width: 4),
-          Text('${b.name}${onStrike ? '*' : ''}',
+          Text('${b.name}${onStrike && !b.out ? '*' : ''}${b.out ? ' †' : ''}',
               style: ts(12, w: onStrike ? FontWeight.w900 : FontWeight.w600)),
           const SizedBox(width: 8),
           Text('${b.runs}', style: ts(16, w: FontWeight.w900, ls: 0)),
@@ -3562,6 +4396,10 @@ class _HudScreenState extends State<HudScreen>
                       onChanged: (bool v) {
                         setState(() => a.isPro = v);
                         saveProfile(a);
+                        if (!v && _sync.role == SyncRole.host && _sync.deviceCount > 2) {
+                          _sync.stop();
+                          _toast('Multi-cam stopped: Free tier allows 2 devices.');
+                        }
                         Voice.say(v ? 'Pro tier unlocked.' : 'Free tier.');
                       },
                     ),
@@ -3723,7 +4561,13 @@ class DrsDialog extends StatefulWidget {
   final Delivery delivery;
   final DrsResult result;
   final bool pro;
-  const DrsDialog({super.key, required this.delivery, required this.result, this.pro = false});
+  final String info;
+  const DrsDialog(
+      {super.key,
+      required this.delivery,
+      required this.result,
+      this.pro = false,
+      this.info = ''});
   @override
   State<DrsDialog> createState() => _DrsDialogState();
 }
@@ -4042,6 +4886,14 @@ class _DrsDialogState extends State<DrsDialog> with TickerProviderStateMixin {
                     ),
                   ],
                 ),
+                if (widget.info.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(widget.info,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ts(9, color: Pal.dim, ls: 0.6)),
+                  ),
                 const SizedBox(height: 6),
                 Expanded(child: body),
               ],
@@ -4097,6 +4949,14 @@ class _DrsDialogState extends State<DrsDialog> with TickerProviderStateMixin {
                     ),
                   ],
                 ),
+                if (widget.info.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(widget.info,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ts(9, color: Pal.dim, ls: 0.6)),
+                  ),
                 const SizedBox(height: 6),
                 Expanded(
                   child: Row(
@@ -5503,12 +6363,16 @@ class _MultiCamSheet extends StatefulWidget {
   final MultiCamSync sync;
   final bool isPro;
   final String defaultName;
+  final ViewAngle view;
   final ValueChanged<SyncEventType> onAction;
+  final void Function(ViewAngle v, bool allPhones) onView;
   const _MultiCamSheet({
     required this.sync,
     required this.isPro,
     required this.defaultName,
+    required this.view,
     required this.onAction,
+    required this.onView,
   });
   @override
   State<_MultiCamSheet> createState() => _MultiCamSheetState();
@@ -5518,9 +6382,11 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
   late final TextEditingController _name = TextEditingController(text: widget.defaultName);
   final TextEditingController _ip =
       TextEditingController(text: MultiCamSync.defaultHotspotIp);
+  late ViewAngle _view = widget.view;
   bool _host = true;
+  bool _allPhones = false;
   int _pref = 0;
-  String _addr = '';
+  List<String> _addrs = <String>[];
   bool _busy = false;
   String _err = '';
 
@@ -5530,6 +6396,7 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
   void initState() {
     super.initState();
     if (widget.sync.role == SyncRole.join) _host = false;
+    _addrs = widget.sync.hostAddresses;
   }
 
   @override
@@ -5546,28 +6413,39 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
     });
     try {
       if (_host) {
-        final String a = await widget.sync.startHost(name: _name.text, limit: _limit);
-        if (mounted) setState(() => _addr = a);
+        await widget.sync.startHost(name: _name.text, limit: _limit);
+        _addrs = widget.sync.hostAddresses;
       } else {
-        await widget.sync.join(_ip.text,
-            name: _name.text, preferredCam: _pref == 0 ? null : _pref);
+        final String? h = MultiCamSync.parseHost(_ip.text);
+        if (h == null) {
+          _err = 'Enter the host IP like 192.168.43.1 (shown on the host phone).';
+        } else {
+          final String? hint = await MultiCamSync.subnetHint(h);
+          if (hint != null) _err = hint;
+          await widget.sync.join(h, name: _name.text, preferredCam: _pref == 0 ? null : _pref);
+        }
       }
     } catch (e) {
-      if (mounted) setState(() => _err = 'Could not start: $e');
+      _err = 'Could not start: $e';
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _stop() async {
+  Future<void> _stop({bool close = false}) async {
     await widget.sync.stop();
-    if (mounted) setState(() => _addr = '');
+    if (!mounted) return;
+    setState(() {
+      _addrs = <String>[];
+      _err = '';
+    });
+    if (close) Navigator.of(context).pop();
   }
 
   Widget _roleChip(String label, bool sel, VoidCallback onTap) {
     return Expanded(
       child: GestureDetector(
-        onTap: widget.sync.isActive ? null : onTap,
+        onTap: widget.sync.role != null ? null : onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
@@ -5597,6 +6475,21 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
     );
   }
 
+  Color _statusColor(SyncStatus s) {
+    switch (s) {
+      case SyncStatus.hosting:
+      case SyncStatus.connected:
+        return Pal.green;
+      case SyncStatus.connecting:
+      case SyncStatus.reconnecting:
+        return Pal.amber;
+      case SyncStatus.error:
+        return Pal.red;
+      case SyncStatus.idle:
+        return Pal.dim;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final MultiCamSync s = widget.sync;
@@ -5606,8 +6499,10 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
         stream: s.statusStream,
         initialData: s.status,
         builder: (BuildContext context, AsyncSnapshot<SyncStatus> snap) {
+          final SyncStatus st = snap.data ?? s.status;
           final bool active = s.isActive;
           final bool running = s.role != null;
+          final bool trouble = st == SyncStatus.reconnecting || st == SyncStatus.error;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -5627,8 +6522,10 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(widget.isPro ? 'PRO · 10 DEVICES' : 'FREE · 2 DEVICES',
-                        style: ts(9, color: widget.isPro ? Pal.amber : Pal.ink,
-                            w: FontWeight.w900, ls: 1)),
+                        style: ts(9,
+                            color: widget.isPro ? Pal.amber : Pal.ink,
+                            w: FontWeight.w900,
+                            ls: 1)),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, color: Pal.dim),
@@ -5639,6 +6536,27 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
               if (!widget.isPro)
                 Text('Free tier: host + 1 phone. Turn on PRO in the profile drawer for all 10.',
                     style: ts(9.5, color: Pal.dim)),
+              const SizedBox(height: 6),
+              // Live connection banner
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: tint(_statusColor(st), 0.15),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: tint(_statusColor(st), 0.8)),
+                ),
+                child: Row(children: <Widget>[
+                  Icon(active ? Icons.wifi : Icons.wifi_off, size: 16, color: _statusColor(st)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                        s.statusMessage.isEmpty ? 'SINGLE-PHONE MODE (not connected)' : s.statusMessage,
+                        style: ts(10.5, color: _statusColor(st), w: FontWeight.w800)),
+                  ),
+                  if (s.role == SyncRole.join && active)
+                    Text('${s.clockOffsetMs} ms offset', style: ts(9, color: Pal.dim)),
+                ]),
+              ),
               const SizedBox(height: 8),
               Row(children: <Widget>[
                 _roleChip('HOST (CAM 1)', _host, () => setState(() => _host = true)),
@@ -5667,7 +6585,7 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
                         keyboardType: TextInputType.number,
                         style: ts(13),
                         decoration: InputDecoration(
-                          labelText: 'Host IP (hotspot phone)',
+                          labelText: 'Host IP (shown on the host phone)',
                           isDense: true,
                           border:
                               OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -5693,21 +6611,46 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
                 children: <Widget>[
                   Expanded(
                     child: FilledButton(
-                      onPressed: _busy ? null : (running ? _stop : _start),
+                      onPressed: _busy ? null : (running ? () => _stop() : _start),
                       child: Text(
                           running ? 'DISCONNECT' : (_host ? 'START HOSTING' : 'CONNECT'),
                           style: ts(12, color: Colors.black, w: FontWeight.w900, ls: 1)),
                     ),
                   ),
+                  if (trouble) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _stop(close: true),
+                        child: Text('CONTINUE SOLO', style: ts(11, w: FontWeight.w900)),
+                      ),
+                    ),
+                  ],
                 ],
               ),
-              const SizedBox(height: 6),
-              if (_addr.isNotEmpty)
-                Text('Other phones join: $_addr', style: ts(11, color: Pal.green)),
-              if (_err.isNotEmpty) Text(_err, style: ts(10.5, color: Pal.red)),
-              Text(s.statusMessage.isEmpty ? 'Not connected' : s.statusMessage,
-                  style: ts(10.5, color: active ? Pal.green : Pal.dim)),
-              const SizedBox(height: 6),
+              if (_host && _addrs.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 6),
+                Text('Other phones join one of these (tap to copy):',
+                    style: ts(10, color: Pal.dim)),
+                Wrap(
+                  spacing: 6,
+                  children: _addrs
+                      .map((String a) => ActionChip(
+                            label: Text(a, style: ts(11, color: Pal.green, w: FontWeight.w800)),
+                            onPressed: () {
+                              Clipboard.setData(ClipboardData(text: a));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Copied $a')));
+                            },
+                          ))
+                      .toList(),
+                ),
+              ],
+              if (_err.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 4),
+                Text(_err, style: ts(10.5, color: Pal.amber)),
+              ],
+              const SizedBox(height: 8),
               StreamBuilder<List<CamInfo>>(
                 stream: s.roster,
                 initialData: s.devices,
@@ -5720,8 +6663,7 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
                         .map((CamInfo c) => Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                               decoration: panelDeco(
-                                  radius: 12,
-                                  border: c.cam == s.camNumber ? Pal.cyan : null),
+                                  radius: 12, border: c.cam == s.camNumber ? Pal.cyan : null),
                               child: Text('${c.isHost ? '★ ' : ''}${c.label} · ${c.name}',
                                   style: ts(10, w: FontWeight.w800)),
                             ))
@@ -5730,6 +6672,32 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
                 },
               ),
               const SizedBox(height: 8),
+              Text('CAMERA ANGLE (one tap)', style: ts(9.5, color: Pal.dim, ls: 1.2)),
+              Wrap(
+                spacing: 6,
+                children: ViewAngle.values
+                    .map((ViewAngle v) => ChoiceChip(
+                          label: Text(v.shortLabel,
+                              style: ts(10, color: _view == v ? Colors.black : Pal.ink)),
+                          selected: _view == v,
+                          selectedColor: Pal.cyan,
+                          onSelected: (bool sel) {
+                            setState(() => _view = v);
+                            widget.onView(v, _allPhones && active);
+                          },
+                        ))
+                    .toList(),
+              ),
+              Row(children: <Widget>[
+                Switch(
+                  value: _allPhones,
+                  onChanged: active ? (bool v) => setState(() => _allPhones = v) : null,
+                ),
+                Expanded(
+                  child: Text('Apply angle to ALL connected phones',
+                      style: ts(10.5, color: active ? Pal.ink : Pal.dim)),
+                ),
+              ]),
               Row(
                 children: <Widget>[
                   _trigBtn('RELEASE', Pal.cyan, SyncEventType.release, active),
@@ -5968,6 +6936,8 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
 // ============================================================================
 
 class Milestone {
+  final String team;
+  final String tag;
   final String badge;
   final String name;
   final String age;
@@ -5977,6 +6947,8 @@ class Milestone {
   final String line2;
   final String topSpeed;
   const Milestone({
+    required this.team,
+    required this.tag,
     required this.badge,
     required this.name,
     required this.age,
@@ -5988,12 +6960,14 @@ class Milestone {
   });
 
   String get summary =>
-      'CricPrism milestone: $name ($role, age $age) $badge - $line1, $line2, top speed $topSpeed';
+      'CricPrism milestone [$team]: $name ($role, age $age) $badge - $line1, $line2, top speed $topSpeed';
 }
 
 class MilestoneCard extends StatelessWidget {
   final Milestone m;
   const MilestoneCard({super.key, required this.m});
+
+  String get _cardTitle => '${m.team} · MILESTONE';
 
   @override
   Widget build(BuildContext context) {
@@ -6023,7 +6997,7 @@ class MilestoneCard extends StatelessWidget {
               children: <Widget>[
                 Text('CRICPRISM', style: ts(12, color: Pal.amber, w: FontWeight.w900, ls: 3)),
                 const Spacer(),
-                Text('MILESTONE', style: ts(10, color: Pal.ink, w: FontWeight.w800, ls: 2)),
+                Text('$_cardTitle', style: ts(10, color: Pal.ink, w: FontWeight.w800, ls: 2)),
               ],
             ),
             const SizedBox(height: 8),
@@ -6048,7 +7022,7 @@ class MilestoneCard extends StatelessWidget {
                               style: ts(24, w: FontWeight.w900, ls: 1.5)),
                         ),
                         const SizedBox(height: 2),
-                        Text('${m.role.toUpperCase()} · AGE ${m.age}',
+                        Text('${m.role.toUpperCase()} · AGE ${m.age}${m.tag.isEmpty ? '' : ' · ${m.tag}'}',
                             style: ts(11, color: Pal.cyan, w: FontWeight.w800, ls: 1.2)),
                         const SizedBox(height: 10),
                         Text(m.line1, style: ts(26, w: FontWeight.w900, ls: 0)),
