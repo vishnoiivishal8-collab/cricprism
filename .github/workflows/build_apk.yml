@@ -51,14 +51,20 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Fix tflite_flutter JVM target (Java 1.8 vs Kotlin 17)
+      - name: Fix tflite_flutter JVM target and exclude conflicting tensorflow-lite-api
         run: |
           echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
+          if [ -f android/app/build.gradle ]; then
+            printf "\nconfigurations.all {\n    exclude group: 'org.tensorflow', module: 'tensorflow-lite-api'\n}\n" >> android/app/build.gradle
+          fi
+          if [ -f android/app/build.gradle.kts ]; then
+            printf '\nconfigurations.all {\n    exclude(group = "org.tensorflow", module = "tensorflow-lite-api")\n}\n' >> android/app/build.gradle.kts
+          fi
           PLUG=$(grep -o 'file://[^"]*tflite_flutter-[^"]*' .dart_tool/package_config.json | head -1 | sed 's#file://##')
           echo "tflite_flutter at: $PLUG"
           for g in "$PLUG/android/build.gradle" "$PLUG/android/build.gradle.kts"; do
             if [ -f "$g" ]; then
-              sed -i "s/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g; s/jvmTarget = *['\"]1\.8['\"]/jvmTarget = '17'/g" "$g"
+              sed -i "s/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g; s/jvmTarget = *['\"]1\.8['\"]/jvmTarget = \"17\"/g" "$g"
               grep -n "Compatibility\|jvmTarget" "$g" || true
             fi
           done
