@@ -507,7 +507,7 @@ _Analysis _analyze(List<TrackedPoint> raw, PitchCalibration cal,
         impX = last.xM + vx * te;
         final double zEnd = max(0.0, last.zM + vz * te);
         impact = TrackedPoint(cal.xScreenOf(impX), cal.yOfZ(zEnd, stumpsAtBottom),
-            last.tSec + te, last.confidence);
+            last.tSec + te, 1.0);
       }
     }
   }
