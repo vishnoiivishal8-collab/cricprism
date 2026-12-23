@@ -2475,7 +2475,7 @@ class _HudScreenState extends State<HudScreen>
       if (mounted) setState(() {});
       Voice.say(s);
     } else {
-      _launch(outcome: o);
+      // _launch(outcome: o); disabled fake ball
     }
   }
 
@@ -2500,7 +2500,7 @@ class _HudScreenState extends State<HudScreen>
         if (_mode == AppMode.match) {
           _score(_randomOutcome());
         } else {
-          _launch();
+          // _launch(); disabled fake ball
         }
       });
       Voice.say('Auto bowler enabled.');
@@ -3328,7 +3328,7 @@ class _HudScreenState extends State<HudScreen>
     if (v) {
       _autoBowlTimer = Timer.periodic(const Duration(seconds: 4), (Timer t) {
         if (!mounted || _drsOpen || _inFlight != null || _mode != AppMode.practice) return;
-        _launch();
+        // _launch(); disabled auto bowl
       });
     }
     setState(() => _autoBowl = v);
@@ -4113,12 +4113,12 @@ class _HudScreenState extends State<HudScreen>
                 _qBtn('NB', Pal.red, () => _score(BallOutcome.noBallDelivery)),
               ]),
               Row(children: <Widget>[
-                _qBtn('BOWL', Pal.cyan, () => _launch()),
+                _qBtn('BOWL', Pal.cyan, () => _toast("Camera se real ball fenkein")),
                 _qBtn('REPLAY', Pal.purple, _replay, small: true),
               ]),
             ] else ...<Widget>[
               Row(children: <Widget>[
-                _qBtn('BOWL', Pal.cyan, () => _launch()),
+                _qBtn('BOWL', Pal.cyan, () => _toast("Camera se real ball fenkein")),
                 _qBtn(_autoBowl ? 'AUTO: ON' : 'AUTO: OFF', _autoBowl ? Pal.green : Pal.dim,
                     () => _setAutoBowl(!_autoBowl),
                     small: true),
