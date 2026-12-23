@@ -46,55 +46,35 @@ jobs:
               sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 26/; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 26/' "$f"
             fi
           done
+          cat "$M"
 
-      - name: Upgrade tflite_flutter to latest compatible version
-        run: |
-          sed -i 's/tflite_flutter:.*/tflite_flutter: ^0.11.0/' pubspec.yaml
-          flutter pub get
+      - name: Install dependencies
+        run: flutter pub get
 
-      - name: Fix JVM target and force TFLite 2.14.0 globally
+      - name: Fix tflite_flutter JVM target (Java 1.8 vs Kotlin 17)
         run: |
           echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
-          echo "android.defaults.buildfeatures.buildconfig=true" >> android/gradle.properties
-          if [ -f android/build.gradle ]; then
-            cat << 'GRADLE' >> android/build.gradle
-
-          allprojects {
-              configurations.all {
-                  resolutionStrategy {
-                      eachDependency { DependencyResolveDetails details ->
-                          if (details.requested.group == 'org.tensorflow' && details.requested.name.startsWith('tensorflow-lite')) {
-                              details.useVersion '2.14.0'
-                          }
-                      }
-                  }
-              }
-          }
-          GRADLE
-          fi
-          if [ -f android/build.gradle.kts ]; then
-            cat << 'KTS' >> android/build.gradle.kts
-
-          allprojects {
-              configurations.all {
-                  resolutionStrategy {
-                      eachDependency {
-                          if (requested.group == "org.tensorflow" && requested.name.startsWith("tensorflow-lite")) {
-                              useVersion("2.14.0")
-                          }
-                      }
-                  }
-              }
-          }
-          KTS
-          fi
           PLUG=$(grep -o 'file://[^"]*tflite_flutter-[^"]*' .dart_tool/package_config.json | head -1 | sed 's#file://##')
           echo "tflite_flutter at: $PLUG"
           for g in "$PLUG/android/build.gradle" "$PLUG/android/build.gradle.kts"; do
             if [ -f "$g" ]; then
-              sed -i "s/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g; s/jvmTarget = *['\"]1\.8['\"]/jvmTarget = \"17\"/g; s/2\.11\.0/2.14.0/g" "$g"
+              sed -i "s/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g; s/jvmTarget = *['\"]1\.8['\"]/jvmTarget = '17'/g" "$g"
+              grep -n "Compatibility\|jvmTarget" "$g" || true
             fi
           done
+
+      - name: Fix duplicate TensorFlow Lite namespaces
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/tflite-namespace-fix.gradle" <<'EOF'
+          allprojects {
+              configurations.configureEach {
+                  exclude group: 'org.tensorflow', module: 'tensorflow-lite-api'
+                  exclude group: 'org.tensorflow', module: 'tensorflow-lite-gpu'
+              }
+          }
+          EOF
+          cat "$HOME/.gradle/init.d/tflite-namespace-fix.gradle"
 
       - name: Build debug APK
         run: flutter build apk --debug
