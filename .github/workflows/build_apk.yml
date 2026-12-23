@@ -35,7 +35,7 @@ jobs:
           cp /tmp/main.dart.bak lib/main.dart
           cp /tmp/pubspec.yaml.bak pubspec.yaml
 
-      - name: Patch Android manifest and minSdk
+      - name: Patch Android manifest and minSdk (26 for tflite_flutter)
         run: |
           M=android/app/src/main/AndroidManifest.xml
           grep -q 'permission.CAMERA' "$M" || sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA"/>\n    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n    <application#' "$M"
@@ -43,7 +43,7 @@ jobs:
           grep -q 'TTS_SERVICE' "$M" || sed -i 's#<queries>#<queries>\n        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>#' "$M"
           for f in android/app/build.gradle android/app/build.gradle.kts; do
             if [ -f "$f" ]; then
-              sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 21/; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 21/' "$f"
+              sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 26/; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 26/' "$f"
             fi
           done
           cat "$M"

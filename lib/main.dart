@@ -14,6 +14,7 @@ import 'package:supabase_flutter/supabase_flutter.dart'
 import 'package:video_player/video_player.dart' show VideoPlayer, VideoPlayerController;
 
 import 'login_screen.dart' show SupabaseBoot;
+import 'ball_tracker.dart';
 import 'multi_cam_sync.dart';
 
 List<CameraDescription> gCameras = <CameraDescription>[];
@@ -848,6 +849,9 @@ class Delivery {
   double? shotAngle;
   int runs = 0;
 
+  /// Real AI-tracked geometry (null for simulated / radar-only deliveries).
+  TrackedDelivery? ai;
+
   Delivery({
     required this.id,
     required this.speed,
@@ -950,6 +954,99 @@ class PhysicsEngine {
     if (xb > 0.15) return LineCorridor.outsideOff;
     if (xb < -0.15) return LineCorridor.downLeg;
     return LineCorridor.stumps;
+  }
+
+  /// Builds a delivery from AI-tracked geometry: speed, bounce point, line, swing and the
+  /// stump-line crossing are measured. Heights stay modelled (single camera cannot see them).
+  static Delivery fromTracked({
+    required int id,
+    required BallWear wear,
+    required PitchCond pitch,
+    required double target,
+    required double pitchM,
+    required TrackedDelivery td,
+  }) {
+    final double k = pitchM / 20.12;
+    final double speed = clampD(td.speedKmh, 20, 175);
+    final double rz = pitchM - 1.0;
+    final double zb = clampD(td.bounceZ, 0.4, max(0.5, rz - 1.0));
+    final double zbN = zb / k;
+    final double xb = clampD(td.bounceX, -1.4, 1.4);
+    final double xr = clampD(td.releaseX, -1.4, 1.4);
+    final double swingExp = switch (wear) {
+      BallWear.brandNew => 1.8,
+      BallWear.semiWorn => 2.2,
+      BallWear.reverse => 3.6,
+      BallWear.deteriorated => 2.5,
+    };
+    final double flight = max(0.5, rz - zb);
+    double swingM = 0;
+    final double? xm = td.xAtZ((rz + zb) / 2);
+    if (xm != null) {
+      final double den = pow(0.5, swingExp).toDouble() - 0.5;
+      swingM = clampD((xm - (xr + xb) / 2) / den, -0.6, 0.6);
+    }
+    final double swingDeg = atan(swingM / (0.5 * flight)) * 180 / pi;
+    final double finalX = clampD(td.impactX0, -1.6, 1.6);
+    final double dev = finalX - xb;
+    final double slopeM = clampD(dev * 0.65, -0.6, 0.6);
+    final double seamM = dev * 0.35;
+    final double dropBase = switch (pitch) {
+      PitchCond.greenSeamer => 0.082,
+      PitchCond.hardBouncy => 0.072,
+      PitchCond.dryDusty => 0.104,
+      PitchCond.cracked => 0.095,
+    };
+    double bf = switch (pitch) {
+      PitchCond.hardBouncy => 1.22,
+      PitchCond.greenSeamer => 1.0,
+      PitchCond.dryDusty => 0.8,
+      PitchCond.cracked => 0.9,
+    };
+    bf *= switch (wear) {
+      BallWear.brandNew => 1.05,
+      BallWear.semiWorn => 1.0,
+      BallWear.reverse => 0.97,
+      BallWear.deteriorated => 0.9,
+    };
+    final double finalY = clampD((0.05 + zbN * 0.105) * bf, 0.04, 2.3);
+    final bool hits = finalX.abs() <= 0.1143 && finalY <= 0.711;
+    final double impactX =
+        td.xAtZ(1.2) ?? (zb > 1.2 ? xb + (finalX - xb) * ((zb - 1.2) / zb) : xb);
+    final CoachResult coach =
+        CoachEngine.evaluate(speed: speed, target: target, zb: zbN, xb: xb, hits: hits);
+    final Delivery d = Delivery(
+      id: id,
+      speed: speed,
+      pitchSpeed: speed * (1 - dropBase),
+      length: classifyLength(zbN),
+      line: classifyLine(xb),
+      bounceZ: zb,
+      bounceX: xb,
+      releaseX: xr,
+      releaseY: 2.1,
+      swingDeg: swingDeg,
+      swingM: swingM,
+      swingExp: swingExp,
+      seamMm: seamM * 1000 / 2.2,
+      seamM: seamM,
+      slopeM: slopeM,
+      finalX: finalX,
+      finalY: finalY,
+      impactX: impactX,
+      hitsStumps: hits,
+      wear: wear,
+      pitchCond: pitch,
+      coach: coach.score,
+      tip: coach.tip,
+      hasEdge: false,
+      edgeAt: 0.5,
+      wicketKind: '',
+      pitchM: pitchM,
+      measured: true,
+    );
+    d.ai = td;
+    return d;
   }
 
   static Delivery generate({
@@ -1147,15 +1244,25 @@ class TrajectoryPath {
       final double s = i / pre;
       final double z = zr + (d.bounceZ - zr) * s;
       final double y = d.releaseY * (1 - pow(s, 1.7));
-      final double x =
+      double x =
           d.releaseX + (xAim - d.releaseX) * s + d.swingM * pow(s, d.swingExp);
+      final TrackedDelivery? ai = d.ai;
+      if (ai != null) {
+        final double? mx = ai.xAtZ(z);
+        if (mx != null) x = clampD(mx, -2.5, 2.5);
+      }
       pts.add(Vec3(x, y, z));
     }
     for (int i = 1; i <= post; i++) {
       final double s = i / post;
       final double z = d.bounceZ * (1 - s);
       final double y = d.finalY * (1 - pow(1 - s, 1.8));
-      final double x = d.bounceX + d.slopeM * s + d.seamM * (1 - (1 - s) * (1 - s));
+      double x = d.bounceX + d.slopeM * s + d.seamM * (1 - (1 - s) * (1 - s));
+      final TrackedDelivery? ai = d.ai;
+      if (ai != null) {
+        final double? mx = ai.xAtZ(z);
+        if (mx != null) x = clampD(mx, -2.5, 2.5);
+      }
       pts.add(Vec3(x, y, z));
     }
     return TrajectoryPath(pts);
@@ -1830,6 +1937,8 @@ class _HudScreenState extends State<HudScreen>
   bool _autoDrsAfterFlight = false;
   bool _remoteFlight = false;
   final MultiCamSync _sync = MultiCamSync();
+  final BallTracker _tracker = BallTracker();
+  double _speedTrim = 1.0;
   StreamSubscription<SyncEvent>? _syncSub;
   final List<Milestone> _milestones = <Milestone>[];
   bool _cardOpen = false;
@@ -1865,6 +1974,7 @@ class _HudScreenState extends State<HudScreen>
     _applySens();
     _resetInnings();
     _initCamera();
+    _initTracker();
   }
 
   @override
@@ -1874,6 +1984,8 @@ class _HudScreenState extends State<HudScreen>
     _autoBowlTimer?.cancel();
     _syncSub?.cancel();
     unawaited(_sync.dispose());
+    _tracker.status.removeListener(_onTrackerStatus);
+    unawaited(_tracker.dispose());
     _pcName.dispose();
     _pcAge.dispose();
     _traceCtl.dispose();
@@ -1994,10 +2106,45 @@ class _HudScreenState extends State<HudScreen>
     _radar.threshold = (60 - _sens * 46).round();
   }
 
+  // --------------------------------------------------------------------------
+  //  On-device AI ball tracker (falls back to MotionRadar when no model is present)
+  // --------------------------------------------------------------------------
+
+  Future<void> _initTracker() async {
+    _tracker.onDelivery = _onAiDelivery;
+    _tracker.status.addListener(_onTrackerStatus);
+    await _tracker.init();
+    if (mounted) setState(() {});
+  }
+
+  void _onTrackerStatus() {
+    if (!mounted || !_detect || !_tracker.isModelLoaded) return;
+    _radarStatus.value = _tracker.status.value.text;
+  }
+
+  void _onAiDelivery(TrackedDelivery td) {
+    if (!mounted || !_detect || _drsOpen || _inFlight != null) return;
+    _launch(speed: td.speedKmh, tracked: td);
+  }
+
   void _onFrame(CameraImage img) {
     if (!_detect || !mounted) return;
     if (_drsOpen || _inFlight != null) {
       _radar.reset();
+      _tracker.reset();
+      return;
+    }
+    if (_tracker.isModelLoaded) {
+      _tracker.configure(PitchCalibration(
+        pitchM: _pitchM,
+        screenAspect: _screenAspect,
+        boxL: MotionRadar.boxL,
+        boxR: MotionRadar.boxR,
+        boxT: MotionRadar.boxT,
+        boxB: MotionRadar.boxB,
+      ));
+      _tracker.speedScale = _speedTrim;
+      _tracker.submit(img);
       return;
     }
     _radar.screenAspect = _screenAspect;
@@ -2007,6 +2154,7 @@ class _HudScreenState extends State<HudScreen>
     } catch (_) {
       kmh = null;
     }
+    if (kmh != null) kmh = (kmh * _speedTrim * 10).round() / 10;
     final String st = kmh != null
         ? 'LOCKED ${kmh.toStringAsFixed(1)} KM/H · ${(_radar.confidence * 100).round()}% ${_radar.colorName}'
         : _radar.statusText;
@@ -2225,7 +2373,8 @@ class _HudScreenState extends State<HudScreen>
     if (_inFlight != null) _finalizeFlight();
   }
 
-  void _launch({double? speed, BallOutcome? outcome, bool fromRemote = false}) {
+  void _launch(
+      {double? speed, BallOutcome? outcome, bool fromRemote = false, TrackedDelivery? tracked}) {
     if (_drsOpen) return;
     if (_mode == AppMode.match && _inningsOver) {
       if (speed == null && !fromRemote) _toast('Innings complete - tap INNINGS OVER for the summary.');
@@ -2239,16 +2388,25 @@ class _HudScreenState extends State<HudScreen>
     }
     _seq += 1;
     final bool match = _mode == AppMode.match;
-    final Delivery d = PhysicsEngine.generate(
-      rnd: _rnd,
-      id: _seq,
-      wear: _wear,
-      pitch: _pitch,
-      target: _targetSpeed,
-      pitchM: _pitchM,
-      speedOverride: speed,
-      outcome: match ? outcome : null,
-    );
+    final Delivery d = tracked != null
+        ? PhysicsEngine.fromTracked(
+            id: _seq,
+            wear: _wear,
+            pitch: _pitch,
+            target: _targetSpeed,
+            pitchM: _pitchM,
+            td: tracked,
+          )
+        : PhysicsEngine.generate(
+            rnd: _rnd,
+            id: _seq,
+            wear: _wear,
+            pitch: _pitch,
+            target: _targetSpeed,
+            pitchM: _pitchM,
+            speedOverride: speed,
+            outcome: match ? outcome : null,
+          );
     _inFlight = d;
     _remoteFlight = fromRemote;
     _inFlightOutcome = match ? outcome : null;
@@ -2491,6 +2649,20 @@ class _HudScreenState extends State<HudScreen>
                         onChanged: (double v) => both(() {
                           _sens = v;
                           _applySens();
+                        }),
+                      ),
+                      Text('AI TRACKER · ${_tracker.statusText}',
+                          style: ts(10, color: _tracker.isModelLoaded ? Pal.green : Pal.dim, w: FontWeight.w800)),
+                      Text('SPEED TRIM  ×${_speedTrim.toStringAsFixed(2)}  (match to a speed gun)',
+                          style: ts(11.5, w: FontWeight.w800)),
+                      Slider(
+                        value: _speedTrim,
+                        min: 0.7,
+                        max: 1.4,
+                        divisions: 28,
+                        onChanged: (double v) => both(() {
+                          _speedTrim = v;
+                          _tracker.speedScale = v;
                         }),
                       ),
                       Text('BALL COLOUR FILTER (fewer false triggers)',
@@ -3123,14 +3295,20 @@ class _HudScreenState extends State<HudScreen>
     );
   }
 
+  String _aiTag(Delivery d) {
+    final TrackedDelivery? a = d.ai;
+    if (a == null) return '';
+    return ' · AI TRACKED ${(a.confidence * 100).round()}%${a.bounceEstimated ? ' (BOUNCE EST.)' : ''}';
+  }
+
   String _drsInfo(Delivery d) {
-    if (_mode != AppMode.match) return 'NETS · BALL #${d.id}';
+    if (_mode != AppMode.match) return 'NETS · BALL #${d.id}${_aiTag(d)}';
     final String bat = _striker < _batters.length ? stripTag(_batters[_striker].name) : '-';
     final String bowl = _bowlerIdx < _bowlers.length ? stripTag(_bowlers[_bowlerIdx].name) : '-';
     final String ov = '${_legalBalls ~/ 6}.${_legalBalls % 6}';
     final String left = _pro ? 'UNLIMITED' : '${max(0, _drsFree - _drsUsed)} LEFT';
     return '$bat (BAT) v $bowl (BOWL) · $_teamBat v $_teamBowl · OV $ov/$_maxOvers · '
-        'REVIEWS $left${_freeHit ? ' · FREE HIT' : ''}';
+        'REVIEWS $left${_freeHit ? ' · FREE HIT' : ''}${_aiTag(d)}';
   }
 
 
@@ -3229,8 +3407,8 @@ class _HudScreenState extends State<HudScreen>
     try {
       final XFile? f = await ImagePicker().pickVideo(source: ImageSource.gallery);
       if (f == null || !mounted) return;
-      final double? v = await Navigator.of(context).push<double>(
-        MaterialPageRoute<double>(
+      final TrackedDelivery? v = await Navigator.of(context).push<TrackedDelivery>(
+        MaterialPageRoute<TrackedDelivery>(
           builder: (BuildContext c) => VideoAnalysisScreen(path: f.path, pitchM: _pitchM),
         ),
       );
@@ -3240,7 +3418,7 @@ class _HudScreenState extends State<HudScreen>
           return;
         }
         _autoDrsAfterFlight = true;
-        _launch(speed: clampD(v, 20, 175));
+        _launch(speed: v.speedKmh, tracked: v);
       }
     } catch (_) {
       _toast('Could not open the gallery / video.');
@@ -3591,13 +3769,13 @@ class _HudScreenState extends State<HudScreen>
           builder: (BuildContext c, String v, Widget? w) {
             final Color col = !_detect
                 ? Pal.dim
-                : (v.startsWith('LOCKED')
+                : (v.contains('LOCKED')
                     ? Pal.green
-                    : (v.startsWith('TRACK')
+                    : (v.contains('TRACK')
                         ? Pal.amber
-                        : (v.startsWith('REJECT') || v.startsWith('SHAKE')
+                        : (v.contains('REJECT') || v.contains('SHAKE')
                             ? Pal.red
-                            : (v.startsWith('RADAR WARM') ? Pal.dim : Pal.cyan))));
+                            : (v.contains('WARM') || v.contains('CALIBRAT') ? Pal.dim : Pal.cyan))));
             return _chip(_detect ? v : 'RADAR OFF', col, onTap: () => _setDetect(!_detect));
           },
         ),
@@ -3829,7 +4007,12 @@ class _HudScreenState extends State<HudScreen>
                     child: Text('SPEED RADAR · TELEMETRY',
                         style: ts(8, color: Pal.cyan, ls: 1.0, w: FontWeight.w800)),
                   ),
-                  Text(d == null ? '' : (d.measured ? 'OPTICAL' : 'SIM'),
+                  Text(
+                      d == null
+                          ? ''
+                          : (d.ai != null
+                              ? 'AI ${(d.ai!.confidence * 100).round()}%'
+                              : (d.measured ? 'OPTICAL' : 'SIM')),
                       style: ts(7.5, color: d != null && d.measured ? Pal.green : Pal.amber,
                           w: FontWeight.w900)),
                 ],
@@ -6729,6 +6912,11 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
   VideoPlayerController? _c;
   Duration? _rel;
   Duration? _imp;
+  Duration? _bncT;
+  Offset? _relPt;
+  Offset? _bncPt;
+  Offset? _impPt;
+  int _tap = 0; // 0 none, 1 release, 2 bounce, 3 impact
   double _fps = 30;
   String _err = '';
 
@@ -6772,15 +6960,75 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
     await c.seekTo(p);
   }
 
-  double? get _kmh {
+  PitchCalibration _cal(VideoPlayerController c) =>
+      PitchCalibration(pitchM: widget.pitchM, screenAspect: c.value.aspectRatio);
+
+  /// Tracked geometry from the marked frames (positions optional: defaults to the centre line).
+  TrackedDelivery? get _td {
     final Duration? r = _rel;
     final Duration? i = _imp;
-    if (r == null || i == null) return null;
-    final double dt = (i - r).inMicroseconds / 1000000.0;
-    if (dt <= 0.02) return null;
-    final double v = (widget.pitchM - 1.0) / dt * 3.6;
-    if (v < 20 || v > 175) return null;
-    return v;
+    final VideoPlayerController? c = _c;
+    if (r == null || i == null || c == null || !c.value.isInitialized) return null;
+    final PitchCalibration cal = _cal(c);
+    final Offset rp = _relPt ?? Offset(0.5, cal.yOfZ(widget.pitchM - 1.0, true));
+    final Offset ip = _impPt ?? Offset(0.5, cal.yOfZ(0.0, true));
+    final Offset? bp = _bncPt;
+    final Duration? bt = _bncT;
+    final TrackedDelivery? d = BallTracker.fromMarks(
+      cal,
+      release: MarkPoint(rp.dx, rp.dy, r.inMicroseconds / 1000000.0),
+      bounce: (bp != null && bt != null && bt > r && bt < i)
+          ? MarkPoint(bp.dx, bp.dy, bt.inMicroseconds / 1000000.0)
+          : null,
+      impact: MarkPoint(ip.dx, ip.dy, i.inMicroseconds / 1000000.0),
+    );
+    if (d == null || d.speedKmh < 20 || d.speedKmh > 175) return null;
+    return d;
+  }
+
+  double? get _kmh => _td?.speedKmh;
+
+  void _onTap(Offset p, Size sz, Duration pos) {
+    if (_tap == 0 || sz.width <= 0 || sz.height <= 0) return;
+    final Offset n = Offset(clampD(p.dx / sz.width, 0, 1), clampD(p.dy / sz.height, 0, 1));
+    setState(() {
+      if (_tap == 1) {
+        _relPt = n;
+        _rel = pos;
+      } else if (_tap == 2) {
+        _bncPt = n;
+        _bncT = pos;
+      } else {
+        _impPt = n;
+        _imp = pos;
+      }
+      _tap = 0;
+    });
+  }
+
+  Widget _videoWithMarks(VideoPlayerController c) {
+    return LayoutBuilder(
+      builder: (BuildContext ctx, BoxConstraints bc) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (TapDownDetails d) =>
+              _onTap(d.localPosition, Size(bc.maxWidth, bc.maxHeight), c.value.position),
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              VideoPlayer(c),
+              IgnorePointer(
+                child: CustomPaint(
+                  painter: _MarksPainter(
+                      cal: _cal(c), rel: _relPt, bnc: _bncPt, imp: _impPt, tapMode: _tap),
+                  size: Size.infinite,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   String _fmt(Duration? d) => d == null ? '--' : '${(d.inMilliseconds / 1000).toStringAsFixed(3)} s';
@@ -6817,7 +7065,7 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
                               ? const CircularProgressIndicator()
                               : AspectRatio(
                                   aspectRatio: c!.value.aspectRatio,
-                                  child: VideoPlayer(c!),
+                                  child: _videoWithMarks(c!),
                                 )),
                     ),
                   ),
@@ -6900,6 +7148,21 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
                     _btn('MARK IMPACT', Pal.red,
                         ready ? () => setState(() => _imp = c!.value.position) : null),
                     Text('Impact: ${_fmt(_imp)}', style: ts(10)),
+                    const SizedBox(height: 4),
+                    Text('TAP-TO-TRACK: pause on a frame, pick a point type, then tap the ball.',
+                        style: ts(9, color: Pal.dim)),
+                    Row(
+                      children: <Widget>[
+                        Expanded(child: _btn(_tap == 1 ? 'TAP...' : 'REL PT', Pal.cyan,
+                            ready ? () => setState(() => _tap = 1) : null)),
+                        const SizedBox(width: 4),
+                        Expanded(child: _btn(_tap == 2 ? 'TAP...' : 'BOUNCE', Pal.amber,
+                            ready ? () => setState(() => _tap = 2) : null)),
+                        const SizedBox(width: 4),
+                        Expanded(child: _btn(_tap == 3 ? 'TAP...' : 'IMPACT PT', Pal.red,
+                            ready ? () => setState(() => _tap = 3) : null)),
+                      ],
+                    ),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.all(8),
@@ -6916,7 +7179,7 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
                     ),
                     const SizedBox(height: 8),
                     FilledButton(
-                      onPressed: kmh == null ? null : () => Navigator.of(context).pop(kmh),
+                      onPressed: kmh == null ? null : () => Navigator.of(context).pop(_td),
                       child: Text('RUN TRAJECTORY + DRS',
                           style: ts(11, color: Colors.black, w: FontWeight.w900)),
                     ),
@@ -7071,4 +7334,60 @@ class MilestoneCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Draws the pitch corridor and the marked release / bounce / impact points on the paused frame.
+class _MarksPainter extends CustomPainter {
+  final PitchCalibration cal;
+  final Offset? rel;
+  final Offset? bnc;
+  final Offset? imp;
+  final int tapMode;
+  _MarksPainter(
+      {required this.cal, required this.rel, required this.bnc, required this.imp, required this.tapMode});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect box = Rect.fromLTRB(size.width * cal.boxL, size.height * cal.boxT,
+        size.width * cal.boxR, size.height * cal.boxB);
+    canvas.drawRect(
+      box,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..color = tint(Pal.cyan, 0.5),
+    );
+    void mark(Offset? p, Color c, String label) {
+      if (p == null) return;
+      final Offset o = Offset(p.dx * size.width, p.dy * size.height);
+      canvas.drawCircle(
+          o,
+          9,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..color = c);
+      canvas.drawCircle(o, 2.5, Paint()..color = c);
+      drawText(canvas, label, o.translate(12, -6), color: c, size: 9.5);
+    }
+
+    mark(rel, Pal.cyan, 'RELEASE');
+    mark(bnc, Pal.amber, 'BOUNCE');
+    mark(imp, Pal.red, 'IMPACT');
+    if (tapMode != 0) {
+      drawText(
+          canvas,
+          tapMode == 1
+              ? 'TAP THE BALL AT RELEASE'
+              : (tapMode == 2 ? 'TAP THE BOUNCE SPOT' : 'TAP THE IMPACT POINT'),
+          Offset(size.width / 2, 8),
+          color: Pal.amber,
+          size: 11,
+          align: TextAlign.center,
+          letter: 1.2);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MarksPainter old) => true;
 }
