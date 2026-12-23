@@ -51,14 +51,38 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Fix tflite_flutter JVM target and exclude conflicting tensorflow-lite-api
+      - name: Fix tflite_flutter JVM target and duplicate namespace globally
         run: |
           echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
-          if [ -f android/app/build.gradle ]; then
-            printf "\nconfigurations.all {\n    exclude group: 'org.tensorflow', module: 'tensorflow-lite-api'\n}\n" >> android/app/build.gradle
+          if [ -f android/build.gradle ]; then
+            cat << 'GRADLE' >> android/build.gradle
+
+          subprojects {
+              configurations.all {
+                  resolutionStrategy {
+                      force 'org.tensorflow:tensorflow-lite:2.11.0'
+                      force 'org.tensorflow:tensorflow-lite-api:2.11.0'
+                      force 'org.tensorflow:tensorflow-lite-gpu:2.11.0'
+                      force 'org.tensorflow:tensorflow-lite-gpu-api:2.11.0'
+                  }
+              }
+          }
+          GRADLE
           fi
-          if [ -f android/app/build.gradle.kts ]; then
-            printf '\nconfigurations.all {\n    exclude(group = "org.tensorflow", module = "tensorflow-lite-api")\n}\n' >> android/app/build.gradle.kts
+          if [ -f android/build.gradle.kts ]; then
+            cat << 'KTS' >> android/build.gradle.kts
+
+          subprojects {
+              configurations.all {
+                  resolutionStrategy {
+                      force("org.tensorflow:tensorflow-lite:2.11.0")
+                      force("org.tensorflow:tensorflow-lite-api:2.11.0")
+                      force("org.tensorflow:tensorflow-lite-gpu:2.11.0")
+                      force("org.tensorflow:tensorflow-lite-gpu-api:2.11.0")
+                  }
+              }
+          }
+          KTS
           fi
           PLUG=$(grep -o 'file://[^"]*tflite_flutter-[^"]*' .dart_tool/package_config.json | head -1 | sed 's#file://##')
           echo "tflite_flutter at: $PLUG"
