@@ -51,7 +51,7 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Fix tflite_flutter JVM target and duplicate namespace globally
+      - name: Fix tflite_flutter JVM target and upgrade TFLite to 2.14.0 (unique namespaces)
         run: |
           echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
           if [ -f android/build.gradle ]; then
@@ -60,10 +60,10 @@ jobs:
           subprojects {
               configurations.all {
                   resolutionStrategy {
-                      force 'org.tensorflow:tensorflow-lite:2.11.0'
-                      force 'org.tensorflow:tensorflow-lite-api:2.11.0'
-                      force 'org.tensorflow:tensorflow-lite-gpu:2.11.0'
-                      force 'org.tensorflow:tensorflow-lite-gpu-api:2.11.0'
+                      force 'org.tensorflow:tensorflow-lite:2.14.0'
+                      force 'org.tensorflow:tensorflow-lite-api:2.14.0'
+                      force 'org.tensorflow:tensorflow-lite-gpu:2.14.0'
+                      force 'org.tensorflow:tensorflow-lite-gpu-api:2.14.0'
                   }
               }
           }
@@ -75,10 +75,10 @@ jobs:
           subprojects {
               configurations.all {
                   resolutionStrategy {
-                      force("org.tensorflow:tensorflow-lite:2.11.0")
-                      force("org.tensorflow:tensorflow-lite-api:2.11.0")
-                      force("org.tensorflow:tensorflow-lite-gpu:2.11.0")
-                      force("org.tensorflow:tensorflow-lite-gpu-api:2.11.0")
+                      force("org.tensorflow:tensorflow-lite:2.14.0")
+                      force("org.tensorflow:tensorflow-lite-api:2.14.0")
+                      force("org.tensorflow:tensorflow-lite-gpu:2.14.0")
+                      force("org.tensorflow:tensorflow-lite-gpu-api:2.14.0")
                   }
               }
           }
@@ -88,8 +88,8 @@ jobs:
           echo "tflite_flutter at: $PLUG"
           for g in "$PLUG/android/build.gradle" "$PLUG/android/build.gradle.kts"; do
             if [ -f "$g" ]; then
-              sed -i "s/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g; s/jvmTarget = *['\"]1\.8['\"]/jvmTarget = \"17\"/g" "$g"
-              grep -n "Compatibility\|jvmTarget" "$g" || true
+              sed -i "s/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g; s/jvmTarget = *['\"]1\.8['\"]/jvmTarget = \"17\"/g; s/2\.11\.0/2.14.0/g" "$g"
+              grep -n "Compatibility\|jvmTarget\|tensorflow-lite" "$g" || true
             fi
           done
 
