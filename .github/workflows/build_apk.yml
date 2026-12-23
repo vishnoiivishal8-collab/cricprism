@@ -46,24 +46,27 @@ jobs:
               sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 26/; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 26/' "$f"
             fi
           done
-          cat "$M"
 
-      - name: Install dependencies
-        run: flutter pub get
+      - name: Upgrade tflite_flutter to latest compatible version
+        run: |
+          sed -i 's/tflite_flutter:.*/tflite_flutter: ^0.11.0/' pubspec.yaml
+          flutter pub get
 
-      - name: Fix tflite_flutter JVM target and upgrade TFLite to 2.14.0 (unique namespaces)
+      - name: Fix JVM target and force TFLite 2.14.0 globally
         run: |
           echo "kotlin.jvm.target.validation.mode=warning" >> android/gradle.properties
+          echo "android.defaults.buildfeatures.buildconfig=true" >> android/gradle.properties
           if [ -f android/build.gradle ]; then
             cat << 'GRADLE' >> android/build.gradle
 
-          subprojects {
+          allprojects {
               configurations.all {
                   resolutionStrategy {
-                      force 'org.tensorflow:tensorflow-lite:2.14.0'
-                      force 'org.tensorflow:tensorflow-lite-api:2.14.0'
-                      force 'org.tensorflow:tensorflow-lite-gpu:2.14.0'
-                      force 'org.tensorflow:tensorflow-lite-gpu-api:2.14.0'
+                      eachDependency { DependencyResolveDetails details ->
+                          if (details.requested.group == 'org.tensorflow' && details.requested.name.startsWith('tensorflow-lite')) {
+                              details.useVersion '2.14.0'
+                          }
+                      }
                   }
               }
           }
@@ -72,13 +75,14 @@ jobs:
           if [ -f android/build.gradle.kts ]; then
             cat << 'KTS' >> android/build.gradle.kts
 
-          subprojects {
+          allprojects {
               configurations.all {
                   resolutionStrategy {
-                      force("org.tensorflow:tensorflow-lite:2.14.0")
-                      force("org.tensorflow:tensorflow-lite-api:2.14.0")
-                      force("org.tensorflow:tensorflow-lite-gpu:2.14.0")
-                      force("org.tensorflow:tensorflow-lite-gpu-api:2.14.0")
+                      eachDependency {
+                          if (requested.group == "org.tensorflow" && requested.name.startsWith("tensorflow-lite")) {
+                              useVersion("2.14.0")
+                          }
+                      }
                   }
               }
           }
@@ -89,7 +93,6 @@ jobs:
           for g in "$PLUG/android/build.gradle" "$PLUG/android/build.gradle.kts"; do
             if [ -f "$g" ]; then
               sed -i "s/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g; s/jvmTarget = *['\"]1\.8['\"]/jvmTarget = \"17\"/g; s/2\.11\.0/2.14.0/g" "$g"
-              grep -n "Compatibility\|jvmTarget\|tensorflow-lite" "$g" || true
             fi
           done
 
