@@ -6947,8 +6947,8 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
         return;
       }
       setState(() {
-        _rel = Duration(microseconds: (d.releaseT * 1000000).round());
-        _imp = Duration(microseconds: (d.impactT * 1000000).round());
+        _rel = Duration(microseconds: (d.points.first.tSec * 1000000).round());
+        _imp = Duration(microseconds: (d.points.last.tSec * 1000000).round());
         _relPt = Offset(d.points.first.x, d.points.first.y);
         _impPt = Offset(d.points.last.x, d.points.last.y);
         if (d.points.length >= 3) {
