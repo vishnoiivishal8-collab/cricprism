@@ -6573,55 +6573,6 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
   List<String> _addrs = <String>[];
   bool _busy = false;
   String _err = '';
-  bool _aiBusy = false;
-  String _aiStatus = '';
-
-  Future<void> _runAutoAiTrack() async {
-    final VideoPlayerController? c = _c;
-    if (c == null || !c.value.isInitialized || _aiBusy) return;
-    setState(() {
-      _aiBusy = true;
-      _aiStatus = 'Starting AI...';
-    });
-    try {
-      final TrackedDelivery? d = await VideoAiTracker.analyze(
-        videoPath: widget.path,
-        cal: _cal(c),
-        durationMs: c.value.duration.inMilliseconds,
-        onProgress: (String s) {
-          if (mounted) setState(() => _aiStatus = s);
-        },
-      );
-      if (!mounted) return;
-      if (d == null) {
-        setState(() {
-          _aiBusy = false;
-          _aiStatus = 'Ball not found clearly';
-        });
-        return;
-      }
-      setState(() {
-        _rel = Duration(microseconds: (d.releaseT * 1000000).round());
-        _imp = Duration(microseconds: (d.impactT * 1000000).round());
-        _relPt = Offset(d.points.first.x, d.points.first.y);
-        _impPt = Offset(d.points.last.x, d.points.last.y);
-        if (d.points.length >= 3) {
-          final mid = d.points[d.points.length ~/ 2];
-          _bncT = Duration(microseconds: (mid.tSec * 1000000).round());
-          _bncPt = Offset(mid.x, mid.y);
-        }
-        _aiBusy = false;
-        _aiStatus = 'Done! ${d.speedKmh.toStringAsFixed(1)} km/h';
-      });
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _aiBusy = false;
-          _aiStatus = 'AI error: $e';
-        });
-      }
-    }
-  }
 
   int get _limit => widget.isPro ? MultiCamSync.maxDevices : 2;
 
@@ -6968,6 +6919,55 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
   Offset? _impPt;
   int _tap = 0; // 0 none, 1 release, 2 bounce, 3 impact
   double _fps = 30;
+  bool _aiBusy = false;
+  String _aiStatus = '';
+
+  Future<void> _runAutoAiTrack() async {
+    final VideoPlayerController? c = _c;
+    if (c == null || !c.value.isInitialized || _aiBusy) return;
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Starting AI...';
+    });
+    try {
+      final TrackedDelivery? d = await VideoAiTracker.analyze(
+        videoPath: widget.path,
+        cal: _cal(c),
+        durationMs: c.value.duration.inMilliseconds,
+        onProgress: (String s) {
+          if (mounted) setState(() => _aiStatus = s);
+        },
+      );
+      if (!mounted) return;
+      if (d == null) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = 'Ball not found clearly';
+        });
+        return;
+      }
+      setState(() {
+        _rel = Duration(microseconds: (d.releaseT * 1000000).round());
+        _imp = Duration(microseconds: (d.impactT * 1000000).round());
+        _relPt = Offset(d.points.first.x, d.points.first.y);
+        _impPt = Offset(d.points.last.x, d.points.last.y);
+        if (d.points.length >= 3) {
+          final mid = d.points[d.points.length ~/ 2];
+          _bncT = Duration(microseconds: (mid.tSec * 1000000).round());
+          _bncPt = Offset(mid.x, mid.y);
+        }
+        _aiBusy = false;
+        _aiStatus = 'Done! ${d.speedKmh.toStringAsFixed(1)} km/h';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = 'AI error: $e';
+        });
+      }
+    }
+  }
   String _err = '';
 
   @override
