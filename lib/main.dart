@@ -15,6 +15,7 @@ import 'package:video_player/video_player.dart' show VideoPlayer, VideoPlayerCon
 
 import 'login_screen.dart' show SupabaseBoot;
 import 'ball_tracker.dart';
+import 'video_ai_tracker.dart';
 import 'multi_cam_sync.dart';
 
 List<CameraDescription> gCameras = <CameraDescription>[];
@@ -6572,6 +6573,55 @@ class _MultiCamSheetState extends State<_MultiCamSheet> {
   List<String> _addrs = <String>[];
   bool _busy = false;
   String _err = '';
+  bool _aiBusy = false;
+  String _aiStatus = '';
+
+  Future<void> _runAutoAiTrack() async {
+    final VideoPlayerController? c = _c;
+    if (c == null || !c.value.isInitialized || _aiBusy) return;
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Starting AI...';
+    });
+    try {
+      final TrackedDelivery? d = await VideoAiTracker.analyze(
+        videoPath: widget.path,
+        cal: _cal(c),
+        durationMs: c.value.duration.inMilliseconds,
+        onProgress: (String s) {
+          if (mounted) setState(() => _aiStatus = s);
+        },
+      );
+      if (!mounted) return;
+      if (d == null) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = 'Ball not found clearly';
+        });
+        return;
+      }
+      setState(() {
+        _rel = Duration(microseconds: (d.releaseT * 1000000).round());
+        _imp = Duration(microseconds: (d.impactT * 1000000).round());
+        _relPt = Offset(d.points.first.x, d.points.first.y);
+        _impPt = Offset(d.points.last.x, d.points.last.y);
+        if (d.points.length >= 3) {
+          final mid = d.points[d.points.length ~/ 2];
+          _bncT = Duration(microseconds: (mid.tSec * 1000000).round());
+          _bncPt = Offset(mid.x, mid.y);
+        }
+        _aiBusy = false;
+        _aiStatus = 'Done! ${d.speedKmh.toStringAsFixed(1)} km/h';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = 'AI error: $e';
+        });
+      }
+    }
+  }
 
   int get _limit => widget.isPro ? MultiCamSync.maxDevices : 2;
 
@@ -7142,7 +7192,12 @@ class _VideoAnalysisScreenState extends State<VideoAnalysisScreen> {
                         Expanded(child: _btn('1 FRAME ▶', Pal.ink, ready ? () => _step(1) : null)),
                       ],
                     ),
-                    _btn('MARK RELEASE', Pal.cyan,
+                    _btn(_aiBusy ? _aiStatus : 'AUTO AI TRACK', Pal.amber,
+                ready && !_aiBusy ? _runAutoAiTrack : null),
+            if (_aiStatus.isNotEmpty && !_aiBusy)
+              Text(_aiStatus, style: ts(9.5, color: Pal.amber)),
+            const SizedBox(height: 6),
+            _btn('MARK RELEASE', Pal.cyan,
                         ready ? () => setState(() => _rel = c!.value.position) : null),
                     Text('Release: ${_fmt(_rel)}', style: ts(10)),
                     _btn('MARK IMPACT', Pal.red,
