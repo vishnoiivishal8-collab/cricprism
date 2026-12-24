@@ -2445,9 +2445,9 @@ class _HudScreenState extends State<HudScreen>
     } else if (o != null) {
       sp.write(' ${_applyScore(o, d)}');
     } else {
-      _awaiting = d;
-      d.outcome = '...';
-      sp.write(' Tap a run button to score.');
+      _awaiting = null;
+      d.outcome = "CAM";
+      // skip scorecard update
     }
     if (mounted) setState(() {});
     Voice.say(sp.toString());
