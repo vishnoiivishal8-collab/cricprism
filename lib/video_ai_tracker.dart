@@ -2,8 +2,7 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
-import 'package:get_thumbnail_video/video_thumbnail.dart';
-import 'package:get_thumbnail_video/index.dart';
+import 'package:video_thumbnail/video_thumbnail.dart';
 import 'ball_tracker.dart';
 
 class VideoAiTracker {
