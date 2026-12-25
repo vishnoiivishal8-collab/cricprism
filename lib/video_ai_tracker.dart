@@ -111,7 +111,8 @@ class VideoAiTracker {
           }
         }
 
-        if (bestConf >= 0.35) {
+        if (bestConf > maxConfSeen) maxConfSeen = bestConf;
+      if (bestConf >= 0.15) {
           pts.add(TrackedPoint(bestX, bestY, ms / 1000.0, bestConf));
         }
       }
