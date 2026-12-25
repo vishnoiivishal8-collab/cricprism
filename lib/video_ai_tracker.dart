@@ -27,6 +27,7 @@ class VideoAiTracker {
       final bool isNhwc = inShape[3] == 3;
 
       final List<TrackedPoint> pts = <TrackedPoint>[];
+      double maxConfSeen = 0.0;
       final int endMs = durationMs > 4000 ? 4000 : durationMs;
 
       int count = 0;
@@ -115,7 +116,10 @@ class VideoAiTracker {
         }
       }
 
-      if (pts.length < 2) return null;
+      if (pts.length < 2) {
+        onProgress?.call('No ball | Max: ${(maxConfSeen * 100).toStringAsFixed(0)}% | Hits: ${pts.length}');
+        return null;
+      }
       pts.sort((a, b) => a.tSec.compareTo(b.tSec));
       final TrackedPoint first = pts.first;
       final TrackedPoint last = pts.last;
