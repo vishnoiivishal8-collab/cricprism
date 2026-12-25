@@ -2355,8 +2355,8 @@ class _HudScreenState extends State<HudScreen>
     if (r < 0.70) return const BallOutcome(runs: 3);
     if (r < 0.82) return const BallOutcome(runs: 4);
     if (r < 0.88) return const BallOutcome(runs: 6);
-    if (r < 0.94) return BallOutcome.wicketBall;
-    return BallOutcome.wideBall;
+    if (r < 0.94) return BallOutcome.wicketBallBall;
+    return BallOutcome.wideBallBall;
   }
 
   void _onTraceStatus(AnimationStatus s) {
@@ -2787,25 +2787,25 @@ class _HudScreenState extends State<HudScreen>
     });
     final List<BallOutcome> balls = <BallOutcome>[
       // Over 1
-      BallOutcome.dot, BallOutcome.one, BallOutcome.four, BallOutcome.dot, BallOutcome.two, BallOutcome.one,
+      const BallOutcome(), const BallOutcome(runs: 1), const BallOutcome(runs: 4), const BallOutcome(), const BallOutcome(runs: 2), const BallOutcome(runs: 1),
       // Over 2
-      BallOutcome.wide, BallOutcome.four, BallOutcome.dot, BallOutcome.six, BallOutcome.one, BallOutcome.dot, BallOutcome.two,
+      BallOutcome.wideBall, const BallOutcome(runs: 4), const BallOutcome(), const BallOutcome(runs: 6), const BallOutcome(runs: 1), const BallOutcome(), const BallOutcome(runs: 2),
       // Over 3
-      BallOutcome.four, BallOutcome.four, BallOutcome.one, BallOutcome.wicket, BallOutcome.dot, BallOutcome.one,
+      const BallOutcome(runs: 4), const BallOutcome(runs: 4), const BallOutcome(runs: 1), BallOutcome.wicketBall, const BallOutcome(), const BallOutcome(runs: 1),
       // Over 4
-      BallOutcome.one, BallOutcome.noBall, BallOutcome.four, BallOutcome.dot, BallOutcome.two, BallOutcome.one, BallOutcome.dot,
+      const BallOutcome(runs: 1), BallOutcome.noBallDelivery, const BallOutcome(runs: 4), const BallOutcome(), const BallOutcome(runs: 2), const BallOutcome(runs: 1), const BallOutcome(),
       // Over 5
-      BallOutcome.six, BallOutcome.one, BallOutcome.four, BallOutcome.two, BallOutcome.dot, BallOutcome.four,
+      const BallOutcome(runs: 6), const BallOutcome(runs: 1), const BallOutcome(runs: 4), const BallOutcome(runs: 2), const BallOutcome(), const BallOutcome(runs: 4),
       // Over 6
-      BallOutcome.wicket, BallOutcome.dot, BallOutcome.one, BallOutcome.dot, BallOutcome.two, BallOutcome.one,
+      BallOutcome.wicketBall, const BallOutcome(), const BallOutcome(runs: 1), const BallOutcome(), const BallOutcome(runs: 2), const BallOutcome(runs: 1),
       // Over 7
-      BallOutcome.four, BallOutcome.one, BallOutcome.six, BallOutcome.one, BallOutcome.four, BallOutcome.two,
+      const BallOutcome(runs: 4), const BallOutcome(runs: 1), const BallOutcome(runs: 6), const BallOutcome(runs: 1), const BallOutcome(runs: 4), const BallOutcome(runs: 2),
       // Over 8
-      BallOutcome.dot, BallOutcome.four, BallOutcome.wicket, BallOutcome.one, BallOutcome.dot, BallOutcome.two,
+      const BallOutcome(), const BallOutcome(runs: 4), BallOutcome.wicketBall, const BallOutcome(runs: 1), const BallOutcome(), const BallOutcome(runs: 2),
       // Over 9
-      BallOutcome.six, BallOutcome.four, BallOutcome.one, BallOutcome.one, BallOutcome.four, BallOutcome.dot,
+      const BallOutcome(runs: 6), const BallOutcome(runs: 4), const BallOutcome(runs: 1), const BallOutcome(runs: 1), const BallOutcome(runs: 4), const BallOutcome(),
       // Over 10
-      BallOutcome.two, BallOutcome.wicket, BallOutcome.four, BallOutcome.one, BallOutcome.six, BallOutcome.one,
+      const BallOutcome(runs: 2), BallOutcome.wicketBall, const BallOutcome(runs: 4), const BallOutcome(runs: 1), const BallOutcome(runs: 6), const BallOutcome(runs: 1),
     ];
     for (final BallOutcome b in balls) {
       _score(b);
@@ -4148,11 +4148,11 @@ TextButton(
               ]),
               Row(children: <Widget>[
                 _qBtn('6', Pal.purple, () => _score(const BallOutcome(runs: 6))),
-                _qBtn('OUT', Pal.red, () => _score(BallOutcome.wicketBall)),
+                _qBtn('OUT', Pal.red, () => _score(BallOutcome.wicketBallBall)),
               ]),
               Row(children: <Widget>[
-                _qBtn('WD', Pal.amber, () => _score(BallOutcome.wideBall)),
-                _qBtn('NB', Pal.red, () => _score(BallOutcome.noBallDelivery)),
+                _qBtn('WD', Pal.amber, () => _score(BallOutcome.wideBallBall)),
+                _qBtn('NB', Pal.red, () => _score(BallOutcome.noBallDeliveryDelivery)),
               ]),
               Row(children: <Widget>[
                 _qBtn('BOWL', Pal.cyan, () => _toast("Camera se real ball fenkein")),
