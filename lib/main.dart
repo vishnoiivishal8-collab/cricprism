@@ -2779,78 +2779,7 @@ class _HudScreenState extends State<HudScreen>
     _overDone = false;
   }
 
-  void _runDummy10OvMatch() {
-    _newMatch();
-    setState(() {
-      _maxOvers = 10;
-      _tcOvers.text = '10';
-    });
-    final List<BallOutcome> balls = <BallOutcome>[
-      // Over 1
-      const BallOutcome(), const BallOutcome(runs: 1), const BallOutcome(runs: 4), const BallOutcome(), const BallOutcome(runs: 2), const BallOutcome(runs: 1),
-      // Over 2
-      BallOutcome.wideBall, const BallOutcome(runs: 4), const BallOutcome(), const BallOutcome(runs: 6), const BallOutcome(runs: 1), const BallOutcome(), const BallOutcome(runs: 2),
-      // Over 3
-      const BallOutcome(runs: 4), const BallOutcome(runs: 4), const BallOutcome(runs: 1), BallOutcome.wicketBall, const BallOutcome(), const BallOutcome(runs: 1),
-      // Over 4
-      const BallOutcome(runs: 1), BallOutcome.noBallDelivery, const BallOutcome(runs: 4), const BallOutcome(), const BallOutcome(runs: 2), const BallOutcome(runs: 1), const BallOutcome(),
-      // Over 5
-      const BallOutcome(runs: 6), const BallOutcome(runs: 1), const BallOutcome(runs: 4), const BallOutcome(runs: 2), const BallOutcome(), const BallOutcome(runs: 4),
-      // Over 6
-      BallOutcome.wicketBall, const BallOutcome(), const BallOutcome(runs: 1), const BallOutcome(), const BallOutcome(runs: 2), const BallOutcome(runs: 1),
-      // Over 7
-      const BallOutcome(runs: 4), const BallOutcome(runs: 1), const BallOutcome(runs: 6), const BallOutcome(runs: 1), const BallOutcome(runs: 4), const BallOutcome(runs: 2),
-      // Over 8
-      const BallOutcome(), const BallOutcome(runs: 4), BallOutcome.wicketBall, const BallOutcome(runs: 1), const BallOutcome(), const BallOutcome(runs: 2),
-      // Over 9
-      const BallOutcome(runs: 6), const BallOutcome(runs: 4), const BallOutcome(runs: 1), const BallOutcome(runs: 1), const BallOutcome(runs: 4), const BallOutcome(),
-      // Over 10
-      const BallOutcome(runs: 2), BallOutcome.wicketBall, const BallOutcome(runs: 4), const BallOutcome(runs: 1), const BallOutcome(runs: 6), const BallOutcome(runs: 1),
-    ];
-    int i = 0;
-    for (final BallOutcome b in balls) {
-      i++;
-      final Delivery d = Delivery(
-        id: i,
-        speed: 135.0,
-        pitchSpeed: 120.0,
-        length: PitchLength.values.first,
-        line: LineCorridor.values.first,
-        bounceZ: 12.0,
-        bounceX: 0.1,
-        releaseX: 0.0,
-        releaseY: 2.0,
-        swingDeg: 0.5,
-        swingM: 0.1,
-        swingExp: 1.0,
-        seamMm: 5.0,
-        seamM: 0.05,
-        slopeM: 0.0,
-        finalX: 0.05,
-        finalY: 0.8,
-        impactX: 0.05,
-        hitsStumps: b.wicket,
-        wear: BallWear.values.first,
-        pitchCond: PitchCond.values.first,
-        coach: 80,
-        tip: 'Good length',
-        hasEdge: false,
-        edgeAt: 0.0,
-        wicketKind: b.wicket ? 'BOWLED' : '',
-        pitchM: 20.12,
-        measured: true,
-      );
-      _applyScore(b, d);
-    }
-    if (mounted) {
-      setState(() {});
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Dummy 10-OV Match Loaded: $_teamRuns/$_teamWkts ($_legalBalls balls)')),
-      );
-    }
-  }
-
-  void _newMatch() {
+void _newMatch() {
     _finishFlight();
     _awaiting = null;
     _inning = 1;
@@ -3328,14 +3257,7 @@ class _HudScreenState extends State<HudScreen>
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: <Widget>[
-                                                            TextButton(
-                                    onPressed: () {
-                                      Navigator.of(ctx2).pop();
-                                      _runDummy10OvMatch();
-                                    },
-                                    child: const Text('TEST 10-OV MATCH'),
-                                  ),
-                                  const SizedBox(width: 8),
+                                                            
 TextButton(
                             onPressed: () {
                               _newMatch();
