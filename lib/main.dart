@@ -2807,9 +2807,40 @@ class _HudScreenState extends State<HudScreen>
       // Over 10
       const BallOutcome(runs: 2), BallOutcome.wicketBall, const BallOutcome(runs: 4), const BallOutcome(runs: 1), const BallOutcome(runs: 6), const BallOutcome(runs: 1),
     ];
+    int i = 0;
     for (final BallOutcome b in balls) {
-      _score(b);
-      _awaiting = null;
+      i++;
+      final Delivery d = Delivery(
+        id: i,
+        speed: 135.0,
+        pitchSpeed: 120.0,
+        length: PitchLength.good,
+        line: LineCorridor.off,
+        bounceZ: 12.0,
+        bounceX: 0.1,
+        releaseX: 0.0,
+        releaseY: 2.0,
+        swingDeg: 0.5,
+        swingM: 0.1,
+        swingExp: 1.0,
+        seamMm: 5.0,
+        seamM: 0.05,
+        slopeM: 0.0,
+        finalX: 0.05,
+        finalY: 0.8,
+        impactX: 0.05,
+        hitsStumps: b.wicket,
+        wear: BallWear.values.first,
+        pitchCond: PitchCond.values.first,
+        coach: 80,
+        tip: 'Good length',
+        hasEdge: false,
+        edgeAt: 0.0,
+        wicketKind: b.wicket ? 'BOWLED' : '',
+        pitchM: 20.12,
+        measured: true,
+      );
+      _applyScore(b, d);
     }
     if (mounted) {
       setState(() {});
