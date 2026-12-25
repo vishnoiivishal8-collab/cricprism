@@ -2355,8 +2355,8 @@ class _HudScreenState extends State<HudScreen>
     if (r < 0.70) return const BallOutcome(runs: 3);
     if (r < 0.82) return const BallOutcome(runs: 4);
     if (r < 0.88) return const BallOutcome(runs: 6);
-    if (r < 0.94) return BallOutcome.wicketBallBall;
-    return BallOutcome.wideBallBall;
+    if (r < 0.94) return BallOutcome.wicketBall;
+    return BallOutcome.wideBall;
   }
 
   void _onTraceStatus(AnimationStatus s) {
@@ -4148,11 +4148,11 @@ TextButton(
               ]),
               Row(children: <Widget>[
                 _qBtn('6', Pal.purple, () => _score(const BallOutcome(runs: 6))),
-                _qBtn('OUT', Pal.red, () => _score(BallOutcome.wicketBallBall)),
+                _qBtn('OUT', Pal.red, () => _score(BallOutcome.wicketBall)),
               ]),
               Row(children: <Widget>[
-                _qBtn('WD', Pal.amber, () => _score(BallOutcome.wideBallBall)),
-                _qBtn('NB', Pal.red, () => _score(BallOutcome.noBallDeliveryDelivery)),
+                _qBtn('WD', Pal.amber, () => _score(BallOutcome.wideBall)),
+                _qBtn('NB', Pal.red, () => _score(BallOutcome.noBallDelivery)),
               ]),
               Row(children: <Widget>[
                 _qBtn('BOWL', Pal.cyan, () => _toast("Camera se real ball fenkein")),
