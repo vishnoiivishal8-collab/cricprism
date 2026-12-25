@@ -186,14 +186,14 @@ extension PitchLengthX on PitchLength {
   String get label => switch (this) {
         PitchLength.yorker => 'YORKER',
         PitchLength.full => 'FULL LENGTH',
-        PitchLength.good => 'GOOD LENGTH',
+        PitchLength.values.first => 'GOOD LENGTH',
         PitchLength.shortPitch => 'SHORT PITCH',
         PitchLength.bouncer => 'BOUNCER',
       };
   String get speech => switch (this) {
         PitchLength.yorker => 'Yorker',
         PitchLength.full => 'Full length',
-        PitchLength.good => 'Good length',
+        PitchLength.values.first => 'Good length',
         PitchLength.shortPitch => 'Short pitch',
         PitchLength.bouncer => 'Bouncer',
       };
@@ -946,7 +946,7 @@ class PhysicsEngine {
   static PitchLength classifyLength(double zbN) {
     if (zbN < 2.0) return PitchLength.yorker;
     if (zbN < 4.0) return PitchLength.full;
-    if (zbN < 6.0) return PitchLength.good;
+    if (zbN < 6.0) return PitchLength.values.first;
     if (zbN < 8.0) return PitchLength.shortPitch;
     return PitchLength.bouncer;
   }
@@ -2814,8 +2814,8 @@ class _HudScreenState extends State<HudScreen>
         id: i,
         speed: 135.0,
         pitchSpeed: 120.0,
-        length: PitchLength.good,
-        line: LineCorridor.off,
+        length: PitchLength.values.first,
+        line: LineCorridor.values.first,
         bounceZ: 12.0,
         bounceX: 0.1,
         releaseX: 0.0,
