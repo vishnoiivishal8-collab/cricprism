@@ -2779,6 +2779,39 @@ class _HudScreenState extends State<HudScreen>
     _overDone = false;
   }
 
+  void _runDummy10OvMatch() {
+    _newMatch();
+    setState(() {
+      _maxOvers = 10;
+      _tcOvers.text = '10';
+    });
+    final List<BallOutcome> balls = <BallOutcome>[
+      // Over 1
+      BallOutcome.dot, BallOutcome.one, BallOutcome.four, BallOutcome.dot, BallOutcome.two, BallOutcome.one,
+      // Over 2
+      BallOutcome.wide, BallOutcome.four, BallOutcome.dot, BallOutcome.six, BallOutcome.one, BallOutcome.dot, BallOutcome.two,
+      // Over 3
+      BallOutcome.four, BallOutcome.four, BallOutcome.one, BallOutcome.wicket, BallOutcome.dot, BallOutcome.one,
+      // Over 4
+      BallOutcome.one, BallOutcome.noBall, BallOutcome.four, BallOutcome.dot, BallOutcome.two, BallOutcome.one, BallOutcome.dot,
+      // Over 5
+      BallOutcome.six, BallOutcome.one, BallOutcome.four, BallOutcome.two, BallOutcome.dot, BallOutcome.four,
+      // Over 6
+      BallOutcome.wicket, BallOutcome.dot, BallOutcome.one, BallOutcome.dot, BallOutcome.two, BallOutcome.one,
+      // Over 7
+      BallOutcome.four, BallOutcome.one, BallOutcome.six, BallOutcome.one, BallOutcome.four, BallOutcome.two,
+      // Over 8
+      BallOutcome.dot, BallOutcome.four, BallOutcome.wicket, BallOutcome.one, BallOutcome.dot, BallOutcome.two,
+      // Over 9
+      BallOutcome.six, BallOutcome.four, BallOutcome.one, BallOutcome.one, BallOutcome.four, BallOutcome.dot,
+      // Over 10
+      BallOutcome.two, BallOutcome.wicket, BallOutcome.four, BallOutcome.one, BallOutcome.six, BallOutcome.one,
+    ];
+    for (final BallOutcome b in balls) {
+      _score(b);
+    }
+  }
+
   void _newMatch() {
     _finishFlight();
     _awaiting = null;
@@ -3257,7 +3290,15 @@ class _HudScreenState extends State<HudScreen>
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: <Widget>[
-                          TextButton(
+                                                            TextButton(
+                                    onPressed: () {
+                                      Navigator.of(ctx2).pop();
+                                      _runDummy10OvMatch();
+                                    },
+                                    child: const Text('TEST 10-OV MATCH'),
+                                  ),
+                                  const SizedBox(width: 8),
+TextButton(
                             onPressed: () {
                               _newMatch();
                               final String e = _applySetup(dA, dB);
