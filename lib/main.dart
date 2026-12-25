@@ -2809,6 +2809,13 @@ class _HudScreenState extends State<HudScreen>
     ];
     for (final BallOutcome b in balls) {
       _score(b);
+      _awaiting = null;
+    }
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Dummy 10-OV Match Loaded: $_teamRuns/$_teamWkts ($_legalBalls balls)')),
+      );
     }
   }
 
