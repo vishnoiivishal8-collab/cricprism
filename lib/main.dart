@@ -4457,7 +4457,6 @@ TextButton(
                             child: const Text('CLOSE', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w700)),
                           ),
                         ]),
-                        ),
                       ],
                     ),
                   ),
