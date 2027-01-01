@@ -1,5 +1,7 @@
 // CricPrism - live cricket broadcast overlay, optical ball-speed radar,
 // AI DRS and AI bowling coach. Single file. Packages: camera, flutter_tts.
+import 'ai/voice_scorer.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'ai/match_brain.dart';
 import 'dart:async';
 import 'dart:io' show File;
@@ -2208,9 +2210,9 @@ class _HudScreenState extends State<HudScreen>
     HapticFeedback.mediumImpact();
   }
 
-  String _applyScore(BallOutcome o0, Delivery d) {
+  String _applyScore(BallOutcome o0, Delivery? d) {
     if (_inningsOver) {
-      d.outcome = '-';
+      if (d != null) d.outcome = '-';
       return 'Innings is over.';
     }
     BallOutcome o = o0;
@@ -2228,23 +2230,64 @@ class _HudScreenState extends State<HudScreen>
     final StringBuffer sb = StringBuffer();
 
     if (o.wide) {
-      _teamRuns += 1;
-      _extras += 1;
-      bowler.runs += 1;
-      _over.add(const BallDot('Wd', Pal.amber));
-      d.outcome = 'WD';
+      final int extra = o.runs;
+      final int total = 1 + extra;
+      _teamRuns += total;
+      _extras += total;
+      bowler.runs += total;
+      if (extra.isOdd) {
+        final int tmp = _striker;
+        _striker = _nonStriker;
+        _nonStriker = tmp;
+      }
+      final String dotLbl = extra > 0 ? 'Wd+$extra' : 'Wd';
+      _over.add(BallDot(dotLbl, Pal.amber));
+      if (d != null) {
+        d.outcome = extra > 0 ? 'WD+$extra' : 'WD';
+        d.runs = total;
+      }
       final String? e = _checkInningsEnd();
-      return 'Wide ball. Extra delivery.${e == null ? '' : ' $e'}';
+      final String msg = extra > 0
+          ? 'Wide plus $extra! $total runs added.'
+          : 'Wide ball. Extra delivery.';
+      return '$msg${e == null ? '' : ' $e'}';
     }
     if (o.noBall) {
-      _teamRuns += 1;
+      final int batRuns = o.runs;
+      final int total = 1 + batRuns;
+      _teamRuns += total;
       _extras += 1;
-      bowler.runs += 1;
+      bowler.runs += total;
+      final Batter striker = _batters[_striker];
+      striker.balls += 1;
+      if (batRuns > 0) {
+        striker.runs += batRuns;
+        if (batRuns == 4) striker.fours += 1;
+        if (batRuns == 6) striker.sixes += 1;
+        if (striker.runs >= 100 && !striker.hundred) {
+          striker.hundred = true;
+          striker.fifty = true;
+        } else if (striker.runs >= 50 && !striker.fifty) {
+          striker.fifty = true;
+        }
+        if (batRuns.isOdd) {
+          final int tmp = _striker;
+          _striker = _nonStriker;
+          _nonStriker = tmp;
+        }
+      }
       _freeHit = true;
-      _over.add(const BallDot('Nb', Pal.red));
-      d.outcome = 'NB';
+      final String dotLbl = batRuns > 0 ? 'Nb+$batRuns' : 'Nb';
+      _over.add(BallDot(dotLbl, Pal.red));
+      if (d != null) {
+        d.outcome = batRuns > 0 ? 'NB+$batRuns' : 'NB';
+        d.runs = total;
+      }
       final String? e = _checkInningsEnd();
-      return 'No ball. Free hit next.${e == null ? '' : ' $e'}';
+      final String msg = batRuns > 0
+          ? 'No ball plus $batRuns! $total runs. Free hit next.'
+          : 'No ball. Free hit next.';
+      return '$msg${e == null ? '' : ' $e'}';
     }
 
     final Batter striker = _batters[_striker];
@@ -2261,8 +2304,8 @@ class _HudScreenState extends State<HudScreen>
         _queueMilestone('5W', bow: bowler);
       }
       _over.add(const BallDot('W', Pal.red));
-      d.outcome = 'W';
-      final String kind = d.wicketKind.isEmpty ? 'CAUGHT' : d.wicketKind;
+      if (d != null) d.outcome = 'W';
+      final String kind = (d == null || d.wicketKind.isEmpty) ? 'CAUGHT' : d.wicketKind;
       switch (kind) {
         case 'BOWLED':
           sb.write('Bowled him! Timber. Wicket!');
@@ -2291,9 +2334,9 @@ class _HudScreenState extends State<HudScreen>
       bowler.runs += o.runs;
       _teamRuns += o.runs;
       _over.add(_dotFor(o.runs));
-      d.outcome = '${o.runs}';
-      d.runs = o.runs;
-      if (o.runs > 0) d.shotAngle = _rnd.nextDouble() * 2 * pi;
+      if (d != null) d.outcome = '${o.runs}';
+      if (d != null) d.runs = o.runs;
+      if (d != null && o.runs > 0) d.shotAngle = _rnd.nextDouble() * 2 * pi;
       switch (o.runs) {
         case 0:
           sb.write('Dot ball.');
@@ -2462,6 +2505,128 @@ class _HudScreenState extends State<HudScreen>
     }
   }
 
+  final stt.SpeechToText _stt = stt.SpeechToText();
+  bool _voiceListening = false;
+
+  void _openExtraPicker({required bool isWide}) {
+    final String tag = isWide ? 'WD' : 'NB';
+    final Color col = isWide ? Pal.amber : Pal.red;
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => Dialog(
+        backgroundColor: const Color(0xFF0D1522),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: col, width: 1.2),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                isWide ? 'WIDE + EXTRA RUNS' : 'NO BALL + BAT RUNS',
+                style: TextStyle(
+                  color: col,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: <int>[0, 1, 2, 3, 4, 6].map((int r) {
+                  final String lbl = r == 0 ? '$tag (1)' : '$tag+$r (${1 + r})';
+                  return ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF16243A),
+                      foregroundColor: Colors.white,
+                      side: BorderSide(color: col, width: 1),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    ),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _score(BallOutcome(runs: r, wide: isWide, noBall: !isWide));
+                    },
+                    child: Text(lbl, style: const TextStyle(fontWeight: FontWeight.w800)),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleVoiceScoring() async {
+    if (_voiceListening) {
+      await _stt.stop();
+      if (mounted) setState(() => _voiceListening = false);
+      return;
+    }
+    try {
+      final bool ok = await _stt.initialize(
+        onStatus: (String st) {
+          if ((st == 'done' || st == 'notListening') && mounted && _voiceListening) {
+            setState(() => _voiceListening = false);
+          }
+        },
+        onError: (_) {
+          if (mounted) setState(() => _voiceListening = false);
+        },
+      );
+      if (!ok) {
+        _toast('Mic permission ya Speech service ready nahi hai.');
+        return;
+      }
+      if (mounted) setState(() => _voiceListening = true);
+      _toast('🎙️ Bolo: "Six", "Three", "Dot", "Wide plus 4", "No ball 6", "Out"...');
+      bool handled = false;
+      await _stt.listen(
+        listenFor: const Duration(seconds: 6),
+        pauseFor: const Duration(seconds: 2),
+        onResult: (res) {
+          final String words = res.recognizedWords.trim();
+          if (words.isEmpty || handled || !res.finalResult) return;
+          handled = true;
+          if (mounted) setState(() => _voiceListening = false);
+          final VoiceScoreCommand cmd = AiVoiceScorer.parse(words);
+          if (!cmd.isValid) {
+            _toast('🎙️ Samajh nahi aaya: "$words"');
+            return;
+          }
+          _toast('🎙️ AI Voice: "$words" → ${cmd.label}');
+          switch (cmd.type) {
+            case VoiceCommandType.runs:
+              _score(BallOutcome(runs: cmd.runs));
+              break;
+            case VoiceCommandType.wicket:
+              _score(BallOutcome.wicketBall);
+              break;
+            case VoiceCommandType.wide:
+              _score(BallOutcome(runs: cmd.runs, wide: true));
+              break;
+            case VoiceCommandType.noBall:
+              _score(BallOutcome(runs: cmd.runs, noBall: true));
+              break;
+            case VoiceCommandType.undo:
+              _toast('🎙️ Undo command suna gaya.');
+              break;
+            case VoiceCommandType.unknown:
+              break;
+          }
+        },
+      );
+    } catch (e) {
+      if (mounted) setState(() => _voiceListening = false);
+      _toast('Voice error: $e');
+    }
+  }
+
   void _score(BallOutcome o) {
     if (_drsOpen) return;
     if (_mode == AppMode.match && _inningsOver) {
@@ -2477,7 +2642,9 @@ class _HudScreenState extends State<HudScreen>
       if (mounted) setState(() {});
       Voice.say(s);
     } else {
-      // _launch(outcome: o); disabled fake ball
+      final String s = _applyScore(o, null);
+      if (mounted) setState(() {});
+      Voice.say(s);
     }
   }
 
@@ -3643,6 +3810,7 @@ TextButton(
           ),
           _dockBtn(Icons.video_library, 'VIDEO', Pal.amber, _openVideoAnalysis),
           _dockBtn(Icons.gavel, counted ? 'DRS $left/$_drsFree' : 'DRS', Pal.green, _openDrs),
+            _dockBtn(_voiceListening ? Icons.mic : Icons.mic_none, _voiceListening ? 'LIVE MIC' : 'VOICE', _voiceListening ? Pal.red : Pal.cyan, _toggleVoiceScoring),
         ],
       ),
     );
@@ -4100,42 +4268,25 @@ TextButton(
           children: <Widget>[
             if (match) ...<Widget>[
               Row(children: <Widget>[
-                _qBtn('0', Pal.dim, () => _score(const BallOutcome(runs: 0))),
-                _qBtn('1', const Color(0xFF4DA3FF), () => _score(const BallOutcome(runs: 1))),
-              ]),
-              Row(children: <Widget>[
-                _qBtn('2', Pal.cyan, () => _score(const BallOutcome(runs: 2))),
-                _qBtn('4', Pal.green, () => _score(const BallOutcome(runs: 4))),
-              ]),
-              Row(children: <Widget>[
-                _qBtn('6', Pal.purple, () => _score(const BallOutcome(runs: 6))),
-                _qBtn('OUT', Pal.red, () => _score(BallOutcome.wicketBall)),
-              ]),
-              Row(children: <Widget>[
-                _qBtn('WD', Pal.amber, () => _score(BallOutcome.wideBall)),
-                _qBtn('NB', Pal.red, () => _score(BallOutcome.noBallDelivery)),
-              ]),
-              Row(children: <Widget>[
-                _qBtn('BOWL', Pal.cyan, () => _toast("Camera se real ball fenkein")),
-                _qBtn('REPLAY', Pal.purple, _replay, small: true),
-              ]),
-            ] else ...<Widget>[
-              Row(children: <Widget>[
-                _qBtn('BOWL', Pal.cyan, () => _toast("Camera se real ball fenkein")),
-                _qBtn(_autoBowl ? 'AUTO: ON' : 'AUTO: OFF', _autoBowl ? Pal.green : Pal.dim,
-                    () => _setAutoBowl(!_autoBowl),
-                    small: true),
-              ]),
-              Row(children: <Widget>[
-                _qBtn('REPLAY', Pal.purple, _replay, small: true),
-                _qBtn('DRS', Pal.amber, _openDrs),
-              ]),
-              Row(children: <Widget>[
-                _qBtn('STATS', Pal.green, _openAnalytics, small: true),
-              ]),
-            ],
-          ],
-        ),
+          _qBtn('0', Pal.dim, () => _score(const BallOutcome(runs: 0))),
+          _qBtn('1', const Color(0xFF4DA3FF), () => _score(const BallOutcome(runs: 1))),
+        ]),
+        Row(children: <Widget>[
+          _qBtn('2', Pal.cyan, () => _score(const BallOutcome(runs: 2))),
+          _qBtn('3', const Color(0xFF38BDF8), () => _score(const BallOutcome(runs: 3))),
+        ]),
+        Row(children: <Widget>[
+          _qBtn('4', Pal.green, () => _score(const BallOutcome(runs: 4))),
+          _qBtn('6', Pal.purple, () => _score(const BallOutcome(runs: 6))),
+        ]),
+        Row(children: <Widget>[
+          _qBtn('WD+', Pal.amber, () => _openExtraPicker(isWide: true)),
+          _qBtn('NB+', Pal.red, () => _openExtraPicker(isWide: false)),
+        ]),
+        Row(children: <Widget>[
+          _qBtn('OUT', Pal.red, () => _score(BallOutcome.wicketBall)),
+          _qBtn(_voiceListening ? 'STOP' : 'MIC', _voiceListening ? Pal.red : Pal.cyan, _toggleVoiceScoring),
+        ]),
       ),
     );
   }
@@ -4355,7 +4506,7 @@ TextButton(
     final Batter ns = _batters[_nonStriker];
     final String overs = '${_legalBalls ~/ 6}.${_legalBalls % 6}/$_maxOvers';
     final double crr = _legalBalls == 0 ? 0.0 : _teamRuns * 6.0 / _legalBalls;
-    final int legalInOver = _over.where((BallDot x) => x.label != 'Wd' && x.label != 'Nb').length;
+    final int legalInOver = _over.where((BallDot x) => !x.label.startsWith('Wd') && !x.label.startsWith('Nb')).length;
     final int hollow = max(0, 6 - legalInOver);
 
     Widget divider() => Container(

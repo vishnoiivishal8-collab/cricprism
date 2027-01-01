@@ -40,6 +40,7 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           grep -q 'permission.CAMERA' "$M" || sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA"/>\n    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n    <application#' "$M"
           grep -q 'permission.INTERNET' "$M" || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' "$M"
+          grep -q 'permission.RECORD_AUDIO' "$M" || sed -i 's#<application#<uses-permission android:name="android.permission.RECORD_AUDIO"/>\n  <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>\n  <application#' "$M"
           grep -q 'TTS_SERVICE' "$M" || sed -i 's#<queries>#<queries>\n        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>#' "$M"
           for f in android/app/build.gradle android/app/build.gradle.kts; do
             if [ -f "$f" ]; then

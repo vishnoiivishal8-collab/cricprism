@@ -173,12 +173,12 @@ class AiMatchBrain {
         'GONE! $bowler ki kamal ki delivery, batting camp mein sannata!',
         'WICKET! Breakthrough mil gaya — momentum ab bowling side ke paas!',
       ];
-    } else if (ev == 'WD') {
+    } else if (ev.startsWith('WD')) {
       lines = [
         'Wide ball! $bowler line se bhatke, extra run batting team ko.',
         'Off-side ke kaafi bahar — umpire ke dono haath fail gaye, Wide!',
       ];
-    } else if (ev == 'NB') {
+    } else if (ev.startsWith('NB')) {
       lines = [
         'NO BALL! $bowler ka pair line se aage — ab FREE HIT aayegi!',
         'Overstepped! Extra run aur agali ball par $batter ko muft mauka!',
