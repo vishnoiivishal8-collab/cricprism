@@ -1,5 +1,6 @@
 // CricPrism - live cricket broadcast overlay, optical ball-speed radar,
 // AI DRS and AI bowling coach. Single file. Packages: camera, flutter_tts.
+import 'ai/match_brain.dart';
 import 'dart:async';
 import 'dart:io' show File;
 import 'dart:math';
@@ -3712,7 +3713,7 @@ TextButton(
                   right: 0,
                   bottom: 0,
                   child: _mode == AppMode.match
-                      ? _buildScoreboard()
+                      ? _buildScoreboardWithAi()
                       : Padding(
                           padding: const EdgeInsets.only(left: 150),
                           child: Center(child: _buildCoachBanner()),
@@ -3720,7 +3721,7 @@ TextButton(
                 ),
                 Positioned(
                   left: 0,
-                  bottom: _mode == AppMode.match ? 92 : 8,
+                  bottom: _mode == AppMode.match ? 120 : 8,
                   child: _buildDock(),
                 ),
                 Positioned.fill(child: _buildCelebration()),
@@ -4168,6 +4169,185 @@ TextButton(
   // --------------------------------------------------------------------------
   //  Match scoreboard
   // --------------------------------------------------------------------------
+
+  Widget _buildScoreboardWithAi() {
+    final AiWinPrediction pred = AiMatchBrain.predict(
+      runs: _teamRuns,
+      wickets: _teamWkts,
+      ballsBowled: _legalBalls,
+      totalBalls: _maxOvers * 6,
+      isSecondInnings: _inning == 2,
+      target: _inning == 2 ? _target : null,
+    );
+    final String strikerName = _batters.isNotEmpty ? _batters[_striker].name : 'Batter';
+    final String bowlerName =
+        _bowlers.isNotEmpty ? _bowlers[_bowlerIdx].name : 'Bowler';
+    final String comm = _over.isNotEmpty
+        ? AiMatchBrain.generateCommentary(
+            event: _over.last.label,
+            batter: strikerName,
+            bowler: bowlerName,
+            runsNeeded: _inning == 2 ? max(0, _target - _teamRuns) : null,
+            ballsLeft: max(0, _maxOvers * 6 - _legalBalls),
+            seed: _legalBalls + _teamRuns + _over.length,
+          )
+        : (_legalBalls == 0
+            ? 'AI Match Brain active — Tap for full insights & tactics'
+            : 'Naya over: $bowlerName attack par • ${pred.tacticalTip}');
+
+    final int batFlex = pred.battingWinPct.round().clamp(1, 99).toInt();
+    final int bowlFlex = (100 - batFlex).clamp(1, 99).toInt();
+    final Color pCol = pred.pressureLevel == 'EXTREME'
+        ? const Color(0xFFFF4D4F)
+        : (pred.pressureLevel == 'HIGH'
+            ? const Color(0xFFFFA940)
+            : const Color(0xFF00E5A0));
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        GestureDetector(
+          onTap: () {
+            showDialog<void>(
+              context: context,
+              builder: (BuildContext ctx) => Dialog(
+                backgroundColor: Colors.transparent,
+                insetPadding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        AiMatchHudCard(
+                          battingTeam: '$_teamBat',
+                          bowlingTeam: '$_teamBowl',
+                          runs: _teamRuns,
+                          wickets: _teamWkts,
+                          ballsBowled: _legalBalls,
+                          totalBalls: _maxOvers * 6,
+                          isSecondInnings: _inning == 2,
+                          target: _inning == 2 ? _target : null,
+                          lastCommentary: comm,
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          child: const Text(
+                            'CLOSE',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+          child: Container(
+            height: 26,
+            margin: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xEE081224),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0x6638BDF8), width: 1),
+            ),
+            child: Row(
+              children: <Widget>[
+                const Icon(Icons.auto_awesome,
+                    color: Color(0xFF38BDF8), size: 13),
+                const SizedBox(width: 4),
+                const Text(
+                  'AI WIN',
+                  style: TextStyle(
+                    color: Color(0xFF38BDF8),
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '$_teamBat ${pred.battingWinPct.toStringAsFixed(0)}%',
+                  style: const TextStyle(
+                    color: Color(0xFF00E5A0),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                SizedBox(
+                  width: 54,
+                  height: 6,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          flex: batFlex,
+                          child: Container(color: const Color(0xFF00E5A0)),
+                        ),
+                        Expanded(
+                          flex: bowlFlex,
+                          child: Container(color: const Color(0xFFF59E0B)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '${pred.bowlingWinPct.toStringAsFixed(0)}% $_teamBowl',
+                  style: const TextStyle(
+                    color: Color(0xFFF59E0B),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF132238),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: pCol, width: 0.8),
+                  ),
+                  child: Text(
+                    pred.pressureLevel,
+                    style: TextStyle(
+                      color: pCol,
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '🎙️ $comm',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFE2E8F0),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        _buildScoreboard(),
+      ],
+    );
+  }
 
   Widget _buildScoreboard() {
     final Bowler b = _bowlers[_bowlerIdx];
