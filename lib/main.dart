@@ -1,5 +1,6 @@
 // CricPrism - live cricket broadcast overlay, optical ball-speed radar,
 // AI DRS and AI bowling coach. Single file. Packages: camera, flutter_tts.
+import 'ai/match_report.dart';
 import 'ai/voice_scorer.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'ai/match_brain.dart';
@@ -3811,6 +3812,7 @@ TextButton(
           _dockBtn(Icons.video_library, 'VIDEO', Pal.amber, _openVideoAnalysis),
           _dockBtn(Icons.gavel, counted ? 'DRS $left/$_drsFree' : 'DRS', Pal.green, _openDrs),
             _dockBtn(_voiceListening ? Icons.mic : Icons.mic_none, _voiceListening ? 'LIVE MIC' : 'VOICE', _voiceListening ? Pal.red : Pal.cyan, _toggleVoiceScoring),
+            _dockBtn(Icons.analytics, 'REPORT', Pal.green, _openAiReport),
         ],
       ),
     );
@@ -4342,6 +4344,47 @@ TextButton(
   //  Match scoreboard
   // --------------------------------------------------------------------------
 
+  void _openAiReport() {
+    final List<ReportBatter> rBat = _batters.map((Batter b) => ReportBatter(
+      name: b.name, runs: b.runs, balls: b.balls,
+      fours: b.fours, sixes: b.sixes, out: b.out,
+    )).toList();
+    final List<ReportBowler> rBowl = _bowlers.map((Bowler bw) => ReportBowler(
+      name: bw.name, runs: bw.runs, wickets: bw.wickets, legalBalls: bw.legalBalls,
+    )).toList();
+    final List<ReportBall> rBalls = _history.map((Delivery d) {
+      final String z;
+      final double baseP;
+      switch (d.length) {
+        case PitchLength.yorker: z = 'YORKER'; baseP = 0.14; break;
+        case PitchLength.full: z = 'FULL'; baseP = 0.33; break;
+        case PitchLength.good: z = 'GOOD'; baseP = 0.57; break;
+        case PitchLength.shortPitch: z = 'SHORT'; baseP = 0.79; break;
+        case PitchLength.bouncer: z = 'SHORT'; baseP = 0.90; break;
+      }
+      final double jit = ((d.id % 5) - 2) * 0.015;
+      final double lx = (d.bounceX / 0.85).clamp(-0.9, 0.9).toDouble();
+      return ReportBall(
+        runs: d.runs, outcome: d.outcome,
+        isWicket: d.outcome == 'W',
+        isWide: d.outcome.startsWith('WD'),
+        isNoBall: d.outcome.startsWith('NB'),
+        pitchNorm: (baseP + jit).clamp(0.04, 0.96).toDouble(),
+        lineNorm: lx, shotAngle: d.shotAngle,
+        speedKmh: d.speed > 0 ? d.speed : null, lengthZone: z,
+      );
+    }).toList();
+    showAiMatchReport(
+      context,
+      battingTeam: '$_teamBat', bowlingTeam: '$_teamBowl',
+      teamRuns: _teamRuns, teamWkts: _teamWkts,
+      legalBalls: _legalBalls, extras: _extras,
+      isSecondInnings: _inning == 2,
+      target: _inning == 2 ? _target : null,
+      batters: rBat, bowlers: rBowl, balls: rBalls,
+    );
+  }
+
   Widget _buildScoreboardWithAi() {
     final AiWinPrediction pred = AiMatchBrain.predict(
       runs: _teamRuns,
@@ -4403,15 +4446,17 @@ TextButton(
                           target: _inning == 2 ? _target : null,
                           lastCommentary: comm,
                         ),
-                        TextButton(
-                          onPressed: () => Navigator.of(ctx).pop(),
-                          child: const Text(
-                            'CLOSE',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontWeight: FontWeight.w700,
-                            ),
+                        Row(mainAxisAlignment: MainAxisAlignment.center, children: <Widget>[
+                          TextButton.icon(
+                            onPressed: () { Navigator.of(ctx).pop(); _openAiReport(); },
+                            icon: const Icon(Icons.analytics, color: Color(0xFF38BDF8), size: 16),
+                            label: const Text('FULL REPORT', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.w800)),
                           ),
+                          TextButton(
+                            onPressed: () => Navigator.of(ctx).pop(),
+                            child: const Text('CLOSE', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w700)),
+                          ),
+                        ]),
                         ),
                       ],
                     ),
