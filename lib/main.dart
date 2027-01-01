@@ -2250,7 +2250,7 @@ class _HudScreenState extends State<HudScreen>
       final String msg = extra > 0
           ? 'Wide plus $extra! $total runs added.'
           : 'Wide ball. Extra delivery.';
-      return '$msg${e == null ? '' : ' $e'}';
+      return "$msg${e == null ? '' : ' $e'}";
     }
     if (o.noBall) {
       final int batRuns = o.runs;
@@ -2287,7 +2287,7 @@ class _HudScreenState extends State<HudScreen>
       final String msg = batRuns > 0
           ? 'No ball plus $batRuns! $total runs. Free hit next.'
           : 'No ball. Free hit next.';
-      return '$msg${e == null ? '' : ' $e'}';
+      return "$msg${e == null ? '' : ' $e'}";
     }
 
     final Batter striker = _batters[_striker];
@@ -2584,7 +2584,7 @@ class _HudScreenState extends State<HudScreen>
         return;
       }
       if (mounted) setState(() => _voiceListening = true);
-      _toast('🎙️ Bolo: "Six", "Three", "Dot", "Wide plus 4", "No ball 6", "Out"...');
+      _toast('Bolo: "Six", "Three", "Dot", "Wide plus 4", "No ball 6", "Out"...');
       bool handled = false;
       await _stt.listen(
         listenFor: const Duration(seconds: 6),
@@ -2596,10 +2596,10 @@ class _HudScreenState extends State<HudScreen>
           if (mounted) setState(() => _voiceListening = false);
           final VoiceScoreCommand cmd = AiVoiceScorer.parse(words);
           if (!cmd.isValid) {
-            _toast('🎙️ Samajh nahi aaya: "$words"');
+            _toast('Samajh nahi aaya: "$words"');
             return;
           }
-          _toast('🎙️ AI Voice: "$words" → ${cmd.label}');
+          _toast('AI Voice: "$words" -> ${cmd.label}');
           switch (cmd.type) {
             case VoiceCommandType.runs:
               _score(BallOutcome(runs: cmd.runs));
@@ -2614,7 +2614,7 @@ class _HudScreenState extends State<HudScreen>
               _score(BallOutcome(runs: cmd.runs, noBall: true));
               break;
             case VoiceCommandType.undo:
-              _toast('🎙️ Undo command suna gaya.');
+              _toast('Undo command suna gaya.');
               break;
             case VoiceCommandType.unknown:
               break;
@@ -4287,6 +4287,27 @@ TextButton(
           _qBtn('OUT', Pal.red, () => _score(BallOutcome.wicketBall)),
           _qBtn(_voiceListening ? 'STOP' : 'MIC', _voiceListening ? Pal.red : Pal.cyan, _toggleVoiceScoring),
         ]),
+              Row(children: <Widget>[
+                _qBtn('BOWL', Pal.cyan, () => _toast("Camera se real ball fenkein")),
+                _qBtn('REPLAY', Pal.purple, _replay, small: true),
+              ]),
+            ] else ...<Widget>[
+              Row(children: <Widget>[
+                _qBtn('BOWL', Pal.cyan, () => _toast("Camera se real ball fenkein")),
+                _qBtn(_autoBowl ? 'AUTO: ON' : 'AUTO: OFF', _autoBowl ? Pal.green : Pal.dim,
+                    () => _setAutoBowl(!_autoBowl),
+                    small: true),
+              ]),
+              Row(children: <Widget>[
+                _qBtn('REPLAY', Pal.purple, _replay, small: true),
+                _qBtn('DRS', Pal.amber, _openDrs),
+              ]),
+              Row(children: <Widget>[
+                _qBtn('STATS', Pal.green, _openAnalytics, small: true),
+              ]),
+            ],
+          ],
+        ),
       ),
     );
   }
