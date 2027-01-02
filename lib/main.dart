@@ -2986,6 +2986,7 @@ class _HudScreenState extends State<HudScreen>
     _inningsOver = false;
     _summaryOpen = false;
     _over.clear();
+    _undoStack.clear();
     _overDone = false;
   }
 
@@ -3836,7 +3837,9 @@ TextButton(
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       decoration: panelDeco(radius: 16, border: tint(Pal.amber, 0.6)),
-      child: Row(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           StreamBuilder<SyncStatus>(
@@ -3855,8 +3858,9 @@ TextButton(
             _dockBtn(_voiceListening ? Icons.mic : Icons.mic_none, _voiceListening ? 'LIVE MIC' : 'VOICE', _voiceListening ? Pal.red : Pal.cyan, _toggleVoiceScoring),
             _dockBtn(Icons.analytics, 'REPORT', Pal.green, _openAiReport),
             _dockBtn(Icons.grid_view, 'MIXER', Pal.amber, _openVisionMixer),
+            _dockBtn(Icons.undo, "UNDO", Pal.cyan, _undoLastBall),
         ],
-      ),
+      )),
     );
   }
 
