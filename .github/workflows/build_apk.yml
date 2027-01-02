@@ -79,16 +79,20 @@ jobs:
 
       - name: Build debug APK
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          RAW_URL: ${{ secrets.SUPABASE_URL }}
+          RAW_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
+          URL="$(printf '%s' "$RAW_URL" | tr -d '\r\n[:space:]')"
+          KEY="$(printf '%s' "$RAW_KEY" | tr -d '\r\n[:space:]')"
+          if [ -n "$URL" ] && [ -n "$KEY" ]; then
             echo "Supabase: LIVE"
-            flutter build apk --debug --dart-define="SUPABASE_URL=$SUPABASE_URL" --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
+            case "$URL" in https://*) echo "URL ok";; *) echo "WARN: URL missing https://";; esac
+            flutter build apk --debug --dart-define="SUPABASE_URL=$URL" --dart-define="SUPABASE_ANON_KEY=$KEY"
           else
             echo "Supabase: DEMO"
             flutter build apk --debug
           fi
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
