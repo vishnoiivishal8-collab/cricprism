@@ -1,0 +1,39 @@
+name: Build Match Highlights
+on:
+  workflow_dispatch:
+    inputs:
+      room_code:
+        description: "Match Room Code (e.g. CP-1234)"
+        required: true
+        type: string
+      keep_raw:
+        description: "Keep raw clips after upload"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  highlights:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Build & Upload Highlights
+        env:
+          RAW_URL: ${{ secrets.SUPABASE_URL }}
+          RAW_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RAW_ROOM: ${{ inputs.room_code }}
+          KEEP_RAW: ${{ inputs.keep_raw }}
+        run: |
+          export SUPABASE_URL="$(printf '%s' "$RAW_URL" | tr -d '\r\n[:space:]')"
+          export SUPABASE_SERVICE_ROLE_KEY="$(printf '%s' "$RAW_KEY" | tr -d '\r\n[:space:]')"
+          export ROOM_CODE="$(printf '%s' "$RAW_ROOM" | tr -d '\r\n[:space:]')"
+          python3 scripts/build_highlights.py
+      - name: Backup Artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CricPrism-highlights-${{ inputs.room_code }}
+          path: /tmp/cp_hl/highlights.mp4
+          if-no-files-found: ignore
