@@ -1,5 +1,7 @@
 // CricPrism - live cricket broadcast overlay, optical ball-speed radar,
 // AI DRS and AI bowling coach. Single file. Packages: camera, flutter_tts.
+import 'cloud/vision_mixer_sheet.dart';
+import 'cloud/vision_mixer_cloud.dart';
 import 'ai/match_report.dart';
 import 'ai/voice_scorer.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -3813,6 +3815,7 @@ TextButton(
           _dockBtn(Icons.gavel, counted ? 'DRS $left/$_drsFree' : 'DRS', Pal.green, _openDrs),
             _dockBtn(_voiceListening ? Icons.mic : Icons.mic_none, _voiceListening ? 'LIVE MIC' : 'VOICE', _voiceListening ? Pal.red : Pal.cyan, _toggleVoiceScoring),
             _dockBtn(Icons.analytics, 'REPORT', Pal.green, _openAiReport),
+            _dockBtn(Icons.grid_view, 'MIXER', Pal.amber, _openVisionMixer),
         ],
       ),
     );
@@ -4343,6 +4346,24 @@ TextButton(
   // --------------------------------------------------------------------------
   //  Match scoreboard
   // --------------------------------------------------------------------------
+
+  final VisionMixerCloud _mixer = VisionMixerCloud();
+
+  Future<void> _openVisionMixer() async {
+    if (SupabaseBoot.isConfigured && SupabaseBoot.client == null) {
+      try {
+        await SupabaseBoot.ensureInitialized().timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    await showVisionMixerSheet(
+      context,
+      mixer: _mixer,
+      client: SupabaseBoot.client,
+      configured: SupabaseBoot.isConfigured,
+      scoreLine: '$_teamBat $_teamRuns/$_teamWkts (${_legalBalls ~/ 6}.${_legalBalls % 6})',
+    );
+  }
 
   void _openAiReport() {
     final List<ReportBatter> rBat = _batters.map((Batter b) => ReportBatter(
