@@ -8,8 +8,14 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 // ---- Put your own values here (Supabase dashboard > Project Settings > API) ----
-const String SUPABASE_URL = 'https://YOUR-PROJECT-ID.supabase.co';
-const String SUPABASE_ANON_KEY = 'YOUR-ANON-PUBLIC-KEY';
+const String SUPABASE_URL = String.fromEnvironment(
+  'SUPABASE_URL',
+  defaultValue: 'https://YOUR-PROJECT-ID.supabase.co',
+);
+const String SUPABASE_ANON_KEY = String.fromEnvironment(
+  'SUPABASE_ANON_KEY',
+  defaultValue: 'YOUR-ANON-PUBLIC-KEY',
+);
 // -------------------------------------------------------------------------------
 
 /// Called after a successful sign in / sign up with a session, or for a guest.
@@ -19,7 +25,10 @@ class SupabaseBoot {
   static bool _done = false;
 
   static bool get isConfigured =>
-      !SUPABASE_URL.contains('YOUR-PROJECT') && !SUPABASE_ANON_KEY.contains('YOUR-ANON');
+      SUPABASE_URL.startsWith('https://') &&
+      !SUPABASE_URL.contains('YOUR-PROJECT') &&
+      SUPABASE_ANON_KEY.trim().isNotEmpty &&
+      !SUPABASE_ANON_KEY.contains('YOUR-ANON');
 
   /// Safe to call many times.
   static Future<void> ensureInitialized() async {
