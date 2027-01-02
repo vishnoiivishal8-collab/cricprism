@@ -1466,6 +1466,39 @@ class BallDot {
   const BallDot(this.label, this.color);
 }
 
+class _ScoreSnap {
+  final int inning, target, extras, striker, nonStriker, nextIn;
+  final int teamRuns, teamWkts, legalBalls, bowlerIdx, maxOvers, drsUsed;
+  final bool inningsOver, summaryOpen, freeHit, overDone;
+  final String firstSummary;
+  final Set<int> drsSeen;
+  final List<Batter> batters;
+  final List<Bowler> bowlers;
+  final List<BallDot> over;
+  _ScoreSnap({
+    required this.inning, required this.target, required this.inningsOver,
+    required this.summaryOpen, required this.freeHit, required this.extras,
+    required this.firstSummary, required this.drsSeen, required this.batters,
+    required this.bowlers, required this.striker, required this.nonStriker,
+    required this.nextIn, required this.teamRuns, required this.teamWkts,
+    required this.legalBalls, required this.bowlerIdx, required this.over,
+    required this.overDone, required this.maxOvers, required this.drsUsed,
+  });
+  static Batter cpBat(Batter b) => Batter(b.name)
+    ..runs = b.runs
+    ..balls = b.balls
+    ..fours = b.fours
+    ..sixes = b.sixes
+    ..out = b.out
+    ..fifty = b.fifty
+    ..hundred = b.hundred;
+  static Bowler cpBowl(Bowler b) => Bowler(b.name)
+    ..legalBalls = b.legalBalls
+    ..runs = b.runs
+    ..wickets = b.wickets
+    ..fiveW = b.fiveW;
+}
+
 // ============================================================================
 //  App root + Login
 // ============================================================================
@@ -2622,7 +2655,7 @@ class _HudScreenState extends State<HudScreen>
               _score(BallOutcome(runs: cmd.runs, noBall: true));
               break;
             case VoiceCommandType.undo:
-              _toast('Undo command suna gaya.');
+              _undoLastBall();
               break;
             case VoiceCommandType.unknown:
               break;
@@ -2636,6 +2669,7 @@ class _HudScreenState extends State<HudScreen>
   }
 
   void _score(BallOutcome o) {
+    _pushUndo();
     if (_drsOpen) return;
     if (_mode == AppMode.match && _inningsOver) {
       _toast('Innings complete.');
@@ -4351,6 +4385,48 @@ TextButton(
   // --------------------------------------------------------------------------
   //  Match scoreboard
   // --------------------------------------------------------------------------
+
+  final List<_ScoreSnap> _undoStack = <_ScoreSnap>[];
+
+  void _pushUndo() {
+    if (_inningsOver || _batters.isEmpty || _bowlers.isEmpty) return;
+    _undoStack.add(_ScoreSnap(
+      inning: _inning, target: _target, inningsOver: _inningsOver,
+      summaryOpen: _summaryOpen, freeHit: _freeHit, extras: _extras,
+      firstSummary: _firstSummary,
+      drsSeen: Set<int>.from(_drsSeen),
+      batters: _batters.map(_ScoreSnap.cpBat).toList(),
+      bowlers: _bowlers.map(_ScoreSnap.cpBowl).toList(),
+      striker: _striker, nonStriker: _nonStriker, nextIn: _nextIn,
+      teamRuns: _teamRuns, teamWkts: _teamWkts, legalBalls: _legalBalls,
+      bowlerIdx: _bowlerIdx,
+      over: List<BallDot>.from(_over),
+      overDone: _overDone, maxOvers: _maxOvers, drsUsed: _drsUsed,
+    ));
+    if (_undoStack.length > 30) _undoStack.removeAt(0);
+  }
+
+  void _undoLastBall() {
+    if (_undoStack.isEmpty) {
+      _toast('Undo ke liye koi pichhli ball nahi hai.');
+      return;
+    }
+    final _ScoreSnap s = _undoStack.removeLast();
+    setState(() {
+      _inning = s.inning; _target = s.target; _inningsOver = s.inningsOver;
+      _summaryOpen = s.summaryOpen; _freeHit = s.freeHit; _extras = s.extras;
+      _firstSummary = s.firstSummary;
+      _drsSeen..clear()..addAll(s.drsSeen);
+      _batters = s.batters.map(_ScoreSnap.cpBat).toList();
+      _bowlers = s.bowlers.map(_ScoreSnap.cpBowl).toList();
+      _striker = s.striker; _nonStriker = s.nonStriker; _nextIn = s.nextIn;
+      _teamRuns = s.teamRuns; _teamWkts = s.teamWkts; _legalBalls = s.legalBalls;
+      _bowlerIdx = s.bowlerIdx;
+      _over..clear()..addAll(s.over);
+      _overDone = s.overDone; _maxOvers = s.maxOvers; _drsUsed = s.drsUsed;
+    });
+    _toast('Undo: $_teamRuns/$_teamWkts (${_legalBalls ~/ 6}.${_legalBalls % 6})');
+  }
 
   final VisionMixerCloud _mixer = VisionMixerCloud();
   final ClipUploadQueue _clipQueue = ClipUploadQueue();
