@@ -44,7 +44,7 @@ class _VisionMixerSheetState extends State<_VisionMixerSheet> {
   late TextEditingController _labelCtl;
   final List<String> _logs = <String>[];
   StreamSubscription<String>? _ls;
-  StreamSubscription>? _cs;
+  StreamSubscription<Map<String, dynamic>>? _cs;
   Timer? _tick;
 
   @override

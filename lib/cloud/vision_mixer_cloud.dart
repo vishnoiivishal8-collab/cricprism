@@ -44,9 +44,9 @@ class VisionMixerCloud {
   final List<OnAirSegment> timeline = <OnAirSegment>[];
   final Set<int> _ballTouched = <int>{};
   final StreamController<String> _logCtl = StreamController<String>.broadcast();
-  final StreamController> _cmdCtl = StreamController>.broadcast();
+  final StreamController<Map<String, dynamic>> _cmdCtl = StreamController<Map<String, dynamic>>.broadcast();
   Stream<String> get logs => _logCtl.stream;
-  Stream> get commands => _cmdCtl.stream;
+  Stream<Map<String, dynamic>> get commands => _cmdCtl.stream;
 
   SupabaseClient? _client;
   RealtimeChannel? _ch;
