@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'vision_mixer_cloud.dart';
+import 'camera_node_bridge.dart';
+import 'clip_upload_queue.dart';
 
 Future<void> showVisionMixerSheet(
   BuildContext context, {
@@ -11,6 +13,9 @@ Future<void> showVisionMixerSheet(
   required SupabaseClient? client,
   required bool configured,
   required String scoreLine,
+  ClipUploadQueue? queue,
+  CameraNodeBridge? bridge,
+  bool camReady = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -21,7 +26,7 @@ Future<void> showVisionMixerSheet(
     ),
     builder: (BuildContext ctx) => FractionallySizedBox(
       heightFactor: 0.90,
-      child: _VisionMixerSheet(mixer: mixer, client: client, configured: configured, scoreLine: scoreLine),
+      child: _VisionMixerSheet(mixer: mixer, client: client, configured: configured, scoreLine: scoreLine, queue: queue, bridge: bridge, camReady: camReady),
     ),
   );
 }
@@ -31,7 +36,10 @@ class _VisionMixerSheet extends StatefulWidget {
   final SupabaseClient? client;
   final bool configured;
   final String scoreLine;
-  const _VisionMixerSheet({required this.mixer, required this.client, required this.configured, required this.scoreLine});
+  final ClipUploadQueue? queue;
+  final CameraNodeBridge? bridge;
+  final bool camReady;
+  const _VisionMixerSheet({required this.mixer, required this.client, required this.configured, required this.scoreLine, this.queue, this.bridge, this.camReady = false});
   @override
   State<_VisionMixerSheet> createState() => _VisionMixerSheetState();
 }
@@ -44,6 +52,8 @@ class _VisionMixerSheetState extends State<_VisionMixerSheet> {
   late TextEditingController _labelCtl;
   final List<String> _logs = <String>[];
   StreamSubscription<String>? _ls;
+  StreamSubscription<String>? _bs;
+  StreamSubscription<dynamic>? _qs;
   StreamSubscription<Map<String, dynamic>>? _cs;
   Timer? _tick;
 
@@ -64,12 +74,20 @@ class _VisionMixerSheetState extends State<_VisionMixerSheet> {
       });
     });
     _cs = mx.commands.listen((_) { if (mounted) setState(() {}); });
+    _bs = widget.bridge?.logs.listen((String m) {
+      if (!mounted) return;
+      setState(() {
+        _logs.insert(0, m);
+        if (_logs.length > 6) _logs.removeLast();
+      });
+    });
+    _qs = widget.queue?.updates.listen((_) { if (mounted) setState(() {}); });
     _tick = Timer.periodic(const Duration(seconds: 3), (_) { if (mounted) setState(() {}); });
   }
 
   @override
   void dispose() {
-    _tick?.cancel(); _ls?.cancel(); _cs?.cancel();
+    _tick?.cancel(); _ls?.cancel(); _cs?.cancel(); _bs?.cancel(); _qs?.cancel();
     _roomCtl.dispose(); _labelCtl.dispose();
     super.dispose();
   }
@@ -98,6 +116,21 @@ class _VisionMixerSheetState extends State<_VisionMixerSheet> {
         ],
       ),
     );
+  }
+
+  Future<void> _uploadTimeline() async {
+    final ClipUploadQueue? q = widget.queue;
+    final VisionMixerCloud mx = widget.mixer;
+    if (q == null || widget.client == null || mx.roomCode.isEmpty) {
+      if (mounted) setState(() { _logs.insert(0, 'UP JSON: Live Supabase + Room needed'); if (_logs.length > 6) _logs.removeLast(); });
+      return;
+    }
+    final bool ok = await q.uploadTimelineJson(client: widget.client, roomCode: mx.roomCode, timeline: mx.exportTimelineJson());
+    if (!mounted) return;
+    setState(() {
+      _logs.insert(0, ok ? 'Uploaded ${mx.roomCode}/timeline.json' : 'Timeline upload failed');
+      if (_logs.length > 6) _logs.removeLast();
+    });
   }
 
   Widget _pill(String txt, Color col, bool on, VoidCallback onTap) => Expanded(
@@ -198,7 +231,12 @@ class _VisionMixerSheetState extends State<_VisionMixerSheet> {
             Text('CAM ${act.slot} · ${act.label}', style: const TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w900)),
             Text('${widget.scoreLine} • ${mx.allRecording ? "REC TEMP CACHE" : "STANDBY"}', style: const TextStyle(color: Colors.white70, fontSize: 10)),
           ])),
-          TextButton(onPressed: _showTimeline, child: Text('JSON (${mx.timeline.length})', style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 10.5, fontWeight: FontWeight.w800))),
+          Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+            TextButton(style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), minimumSize: Size.zero, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+              onPressed: _showTimeline, child: Text('JSON (${mx.timeline.length})', style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 10, fontWeight: FontWeight.w800))),
+            TextButton(style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), minimumSize: Size.zero, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+              onPressed: _uploadTimeline, child: const Text('UP JSON', style: TextStyle(color: Color(0xFF00E5A0), fontSize: 9.5, fontWeight: FontWeight.w900))),
+          ]),
         ]),
       ),
       const SizedBox(height: 8),
@@ -291,9 +329,10 @@ class _VisionMixerSheetState extends State<_VisionMixerSheet> {
           const SizedBox(height: 4),
           Text(st, style: TextStyle(color: sc, fontSize: 11.5, fontWeight: FontWeight.w900)),
           const SizedBox(height: 8),
-          Text('Uploaded: ${me.uploadedClips}  •  Skipped (Mode B): ${me.skippedClips}', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+          Text('Uploaded: ${widget.queue?.uploadedCount ?? me.uploadedClips}  •  Skipped: ${widget.queue?.skippedCount ?? me.skippedClips}  •  Del: ${widget.queue?.deletedLocalCount ?? 0}', style: const TextStyle(color: Colors.white70, fontSize: 11)),
           const SizedBox(height: 6),
-          const Text('Temp-clip cache, cloud upload & auto-delete hook Push 5B mein connect hoga.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white54, fontSize: 10)),
+          Text('Saved: ${((widget.queue?.savedBytes ?? 0) / 1024).toStringAsFixed(0)} KB  •  Failed: ${widget.queue?.failedCount ?? 0}  •  Cam: ${widget.camReady ? "READY" : "OPEN RADAR/CAM"}',
+            textAlign: TextAlign.center, style: TextStyle(color: widget.camReady ? const Color(0xFF00E5A0) : const Color(0xFFF59E0B), fontSize: 10, fontWeight: FontWeight.w700)),
         ]),
       ),
     ]);

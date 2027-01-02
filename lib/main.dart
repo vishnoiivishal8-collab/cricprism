@@ -2,6 +2,8 @@
 // AI DRS and AI bowling coach. Single file. Packages: camera, flutter_tts.
 import 'cloud/vision_mixer_sheet.dart';
 import 'cloud/vision_mixer_cloud.dart';
+import 'cloud/clip_upload_queue.dart';
+import 'cloud/camera_node_bridge.dart';
 import 'ai/match_report.dart';
 import 'ai/voice_scorer.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -1991,6 +1993,9 @@ class _HudScreenState extends State<HudScreen>
     _autoBowlTimer?.cancel();
     _syncSub?.cancel();
     unawaited(_sync.dispose());
+    if (_bridgeAttached) _nodeBridge.dispose();
+    _clipQueue.dispose();
+    _mixer.dispose();
     _tracker.status.removeListener(_onTrackerStatus);
     unawaited(_tracker.dispose());
     _pcName.dispose();
@@ -4348,6 +4353,20 @@ TextButton(
   // --------------------------------------------------------------------------
 
   final VisionMixerCloud _mixer = VisionMixerCloud();
+  final ClipUploadQueue _clipQueue = ClipUploadQueue();
+  late final CameraNodeBridge _nodeBridge = CameraNodeBridge(
+    mixer: _mixer,
+    queue: _clipQueue,
+    getCam: () => _cam,
+    getClient: () => SupabaseBoot.client,
+    pauseStream: () async {
+      final CameraController? c = _cam;
+      if (c != null && c.value.isInitialized && c.value.isStreamingImages) {
+        await c.stopImageStream();
+      }
+    },
+  );
+  bool _bridgeAttached = false;
 
   Future<void> _openVisionMixer() async {
     if (SupabaseBoot.isConfigured && SupabaseBoot.client == null) {
@@ -4355,12 +4374,19 @@ TextButton(
         await SupabaseBoot.ensureInitialized().timeout(const Duration(seconds: 5));
       } catch (_) {}
     }
+    if (!_bridgeAttached) {
+      _bridgeAttached = true;
+      _nodeBridge.attach();
+    }
     if (!mounted) return;
     await showVisionMixerSheet(
       context,
       mixer: _mixer,
       client: SupabaseBoot.client,
       configured: SupabaseBoot.isConfigured,
+      queue: _clipQueue,
+      bridge: _nodeBridge,
+      camReady: _cam?.value.isInitialized == true,
       scoreLine: '$_teamBat $_teamRuns/$_teamWkts (${_legalBalls ~/ 6}.${_legalBalls % 6})',
     );
   }
